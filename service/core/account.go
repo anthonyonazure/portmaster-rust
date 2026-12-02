@@ -235,8 +235,11 @@ type SPNStatusRecord struct {
 }
 
 func initSPNStatus() {
+	// Security: the Go core has no SPN and no Xray, so it must never report
+	// "connected": the tray maps that to "Xray VPN: Connected" and a tunnel
+	// icon, which would tell the user their traffic is protected when it is not.
 	rec := &SPNStatusRecord{
-		Status: "connected",
+		Status: "disabled",
 	}
 	rec.SetKey("runtime:spn/status")
 	rec.UpdateMeta()
