@@ -29,10 +29,22 @@ pub fn icacls_lock_args(dir: &Path) -> Vec<std::ffi::OsString> {
     ]
 }
 
-/// Arguments for `icacls.exe` that drop explicit entries someone may have
-/// added to the directory itself, before the lock is applied.
-pub fn icacls_reset_args(dir: &Path) -> Vec<std::ffi::OsString> {
-    vec![dir.as_os_str().to_owned(), "/reset".into()]
+/// Arguments for `icacls.exe` that remove explicit grants for broad groups
+/// (Everyone, Authenticated Users, Interactive, Creator Owner) that someone
+/// may have added to the directory itself.
+///
+/// `/reset` is deliberately not used: it re-enables inheritance from
+/// `%ProgramData%`, which would reopen the directory on every start until the
+/// lock is applied again.
+pub fn icacls_remove_broad_args(dir: &Path) -> Vec<std::ffi::OsString> {
+    vec![
+        dir.as_os_str().to_owned(),
+        "/remove:g".into(),
+        "*S-1-1-0".into(),
+        "*S-1-5-11".into(),
+        "*S-1-5-4".into(),
+        "*S-1-3-0".into(),
+    ]
 }
 
 /// Arguments for `icacls.exe` that make Administrators the owner of the
@@ -65,18 +77,30 @@ fn platform_lock(dir: &Path) -> Result<(), String> {
     let icacls = std::path::PathBuf::from(system_root)
         .join("System32")
         .join("icacls.exe");
-    for args in [icacls_reset_args(dir), icacls_lock_args(dir), icacls_owner_args(dir)] {
+    let run = |args: Vec<std::ffi::OsString>| -> Result<(), String> {
         let output = std::process::Command::new(&icacls)
             .args(&args)
             .output()
             .map_err(|error| format!("failed to run {}: {error}", icacls.display()))?;
-        if !output.status.success() {
-            return Err(format!(
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
                 "icacls {:?} failed: {}",
                 args,
                 String::from_utf8_lossy(&output.stdout).trim()
-            ));
+            ))
         }
+    };
+    // The lock itself must succeed. It never re-enables inheritance, so there
+    // is no moment at which the directory is open again.
+    run(icacls_lock_args(dir))?;
+    // Best effort clean-ups; a failure leaves the lock in place.
+    if let Err(error) = run(icacls_remove_broad_args(dir)) {
+        tracing::warn!(%error, "security: could not remove broad grants from the data directory");
+    }
+    if let Err(error) = run(icacls_owner_args(dir)) {
+        tracing::warn!(%error, "security: could not make Administrators the owner of the data directory");
     }
     Ok(())
 }
@@ -121,8 +145,14 @@ mod tests {
         // Users: read and execute only, never write.
         assert!(args.contains(&"*S-1-5-32-545:(OI)(CI)RX".to_string()));
         assert!(!args.iter().any(|a| a.contains("S-1-5-32-545") && (a.contains(":F") || a.contains("(M)") || a.contains("(W)"))));
-        let reset: Vec<String> = icacls_reset_args(dir).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
-        assert_eq!(reset, vec![r"C:\ProgramData\Portmaster".to_string(), "/reset".to_string()]);
+        let remove: Vec<String> = icacls_remove_broad_args(dir).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
+        assert_eq!(remove[0], r"C:\ProgramData\Portmaster");
+        assert_eq!(remove[1], "/remove:g");
+        assert!(remove.contains(&"*S-1-1-0".to_string()));
+        // Never /reset: it would re-enable inheritance from ProgramData.
+        for args in [icacls_lock_args(dir), icacls_remove_broad_args(dir), icacls_owner_args(dir)] {
+            assert!(!args.iter().any(|a| a.to_string_lossy().eq_ignore_ascii_case("/reset")));
+        }
         let owner: Vec<String> = icacls_owner_args(dir).into_iter().map(|a| a.to_string_lossy().into_owned()).collect();
         assert_eq!(owner[1..], ["/setowner".to_string(), "*S-1-5-32-544".to_string()]);
     }
