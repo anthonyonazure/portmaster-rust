@@ -121,14 +121,17 @@ impl Endpoints {
     }
 
     /// Returns whether the first matching rule explicitly permits `entity` via a
-    /// specific non-wildcard endpoint (domain, IP, CIDR, etc.), excluding `*`
-    /// and scope rules so global scope blocks cannot be bypassed by wildcards.
+    /// specific endpoint: a single IP, a narrow IP range, or a named domain
+    /// (exact or zone). This exception lets a per-app allow rule override a
+    /// "block Internet access" setting, so broad rules must not qualify:
+    /// `*`, scopes, wildcard domains, countries, continents, AS numbers,
+    /// filter lists and wide IP ranges (shorter than /24 for IPv4 or /48 for
+    /// IPv6) all cover large parts of the Internet.
     pub fn match_specific_permit(&self, entity: &mut Entity) -> bool {
         for ep in &self.0 {
             let (result, _) = ep.matches(entity);
             if result != EpResult::NoMatch {
-                return result == EpResult::Permitted
-                    && !matches!(ep.kind, EndpointKind::Any | EndpointKind::Scope(_));
+                return result == EpResult::Permitted && is_specific_endpoint(&ep.kind);
             }
         }
         false
@@ -146,6 +149,26 @@ impl Endpoints {
             }
         }
         (EpResult::NoMatch, None)
+    }
+}
+
+/// Whether a rule names something specific enough to override a scope block.
+pub fn is_specific_endpoint(kind: &EndpointKind) -> bool {
+    match kind {
+        EndpointKind::Ip(_) => true,
+        EndpointKind::IpRange(net) => match net.network {
+            std::net::IpAddr::V4(_) => net.prefix >= 24,
+            std::net::IpAddr::V6(_) => net.prefix >= 48,
+        },
+        EndpointKind::Domain { match_type, .. } => {
+            matches!(match_type, DomainMatchType::Exact | DomainMatchType::Zone)
+        }
+        EndpointKind::Any
+        | EndpointKind::Scope(_)
+        | EndpointKind::Country(_)
+        | EndpointKind::Continent(_)
+        | EndpointKind::Asn(_)
+        | EndpointKind::Lists { .. } => false,
     }
 }
 
