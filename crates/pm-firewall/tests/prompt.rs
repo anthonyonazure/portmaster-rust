@@ -371,3 +371,24 @@ fn cancel_is_not_a_decision() {
     // The handler ignores the cancel action.
     assert!(env.saved.lock().expect("lock").is_empty());
 }
+
+/// Security regression: names with wildcard or rule syntax characters (possible
+/// under `.local.`) never become domain rules; IP rules are unaffected.
+#[test]
+fn unusual_domains_do_not_become_rules() {
+    let ip = Some("192.168.1.20".parse::<IpAddr>().unwrap());
+    for domain in ["*.local.", "printer *.local.", "a b.local.", "x #.local.", ".example.com", ""] {
+        assert!(endpoint_rule(domain, ip, ALLOW_DOMAIN_ALL).is_err(), "{domain:?}");
+        assert!(endpoint_rule(domain, ip, "allow-domain-distinct").is_err(), "{domain:?}");
+        assert!(endpoint_rule(domain, ip, BLOCK_DOMAIN_DISTINCT).is_err(), "{domain:?}");
+        // Deciding by IP still works.
+        assert_eq!(
+            endpoint_rule(domain, ip, ALLOW_IP).unwrap(),
+            ("+ 192.168.1.20".to_string(), false)
+        );
+    }
+    assert_eq!(
+        endpoint_rule("my-printer_1.local.", ip, "allow-domain-distinct").unwrap(),
+        ("+ my-printer_1.local.".to_string(), false)
+    );
+}
