@@ -82,4 +82,11 @@ pub trait FirewallEnv {
     fn load_local_profile(&self, id: &str) -> Result<Profile, String>;
     /// Asks the user about the connection; the real prompt is a later task.
     fn prompt(&self, conn: &mut Connection);
+    /// Loopback ports that only Portmaster itself may connect to (fork
+    /// addition). The Xray tunnel's local inbound has no password, so any
+    /// other program reaching it would leave through the tunnel without its
+    /// own rules or filter lists applying.
+    fn reserved_loopback_ports(&self) -> Vec<u16> {
+        Vec::new()
+    }
 }

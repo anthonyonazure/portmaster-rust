@@ -28,8 +28,9 @@ const P2P_FILTER_LISTS: [&str; 1] = ["17-P2P"];
 pub type Decider = fn(&mut Connection, &LayeredProfile, &dyn FirewallEnv, &mut Decision) -> bool;
 
 /// The deciders in the order they run.
-pub const DEFAULT_DECIDERS: [Decider; 13] = [
+pub const DEFAULT_DECIDERS: [Decider; 14] = [
     check_portmaster_connection,
+    check_reserved_loopback_port,
     check_if_broadcast_reply,
     check_connection_type,
     check_connection_scope,
@@ -86,6 +87,37 @@ pub fn check_portmaster_connection(
     tracing::info!("filter: granting own connection {conn}");
     conn.accept("connection by Portmaster", NO_REASON_OPTION_KEY);
     conn.internal = true;
+    true
+}
+
+/// Blocks outgoing connections from other programs to loopback ports that
+/// only Portmaster may use (fork addition, no Go equivalent).
+///
+/// Runs right after [`check_portmaster_connection`], which has already
+/// granted Portmaster's own connections, and before the scope and rule
+/// checks, so neither "allow localhost" defaults nor user rules can open it.
+pub fn check_reserved_loopback_port(
+    conn: &mut Connection,
+    _p: &LayeredProfile,
+    env: &dyn FirewallEnv,
+    _decision: &mut Decision,
+) -> bool {
+    if conn.inbound {
+        return false;
+    }
+    let Some(entity) = &conn.entity else {
+        return false;
+    };
+    if !entity.ip_scope.is_localhost() || entity.port == 0 {
+        return false;
+    }
+    if !env.reserved_loopback_ports().contains(&entity.port) {
+        return false;
+    }
+    conn.block(
+        "local port reserved for Portmaster's Xray tunnel",
+        NO_REASON_OPTION_KEY,
+    );
     true
 }
 

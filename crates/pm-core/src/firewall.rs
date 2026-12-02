@@ -623,11 +623,15 @@ impl CoreFirewallEnv {
     }
 
     /// Returns `(upstream_proxy_url, supports_udp)` for the local Xray inbound.
-    fn xray_upstream_proxy(&self) -> (String, bool) {
-        let port = self
-            .config
+    fn xray_inbound_port(&self) -> u16 {
+        // Clamped to 1..=65535, so the cast cannot truncate.
+        self.config
             .get_as_int("xray/inboundPort", 1080)()
-            .clamp(1, i64::from(u16::MAX));
+            .clamp(1, i64::from(u16::MAX)) as u16
+    }
+
+    fn xray_upstream_proxy(&self) -> (String, bool) {
+        let port = self.xray_inbound_port();
         let is_http = self
             .config
             .get_as_string("xray/inboundProtocol", "socks")()
@@ -643,6 +647,25 @@ impl CoreFirewallEnv {
 impl FirewallEnv for CoreFirewallEnv {
     fn own_pid(&self) -> i32 {
         self.own_pid
+    }
+
+    fn reserved_loopback_ports(&self) -> Vec<u16> {
+        // `spn/enable` is the "Xray connected" switch: the Xray module sets
+        // it once its child runs and the service watcher disconnects Xray
+        // when it turns off. Outside that, the ports stay free for programs
+        // such as an SSH tunnel on 1080.
+        if !self.config.get_as_bool("spn/enable", false)() {
+            return Vec::new();
+        }
+        let mut ports = vec![self.xray_inbound_port()];
+        let stats = self
+            .config
+            .get_as_int("xray/statsPort", 0)()
+            .clamp(0, i64::from(u16::MAX)) as u16;
+        if stats != 0 && stats != ports[0] {
+            ports.push(stats);
+        }
+        ports
     }
 
     fn is_my_ip(&self, ip: IpAddr) -> Result<bool, String> {
