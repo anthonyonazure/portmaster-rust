@@ -203,8 +203,12 @@ impl Service {
         let updater_restart_requested = Arc::clone(&restart_requested);
         let service_stop_token = stop_token.clone();
 
-        // Binary updater: checks GitHub releases (or the release channel), downloads and applies on
-        // user action only, needs a restart.
+        // Binary updater: disabled. This build publishes no signed binary
+        // updates. The upstream fork pointed it at a third-party GitHub
+        // repository (unsigned releases); falling back to Safing's signed index
+        // would replace this build's binaries with Safing's. Security: nothing
+        // may replace files in the binary directory, so it is switched off.
+        // Filter list (intel) updates below stay on and stay signature-checked.
         #[allow(unused_mut)] // mutated only in the Linux SELinux block below
         let mut binary_config = pm_updates::UpdaterConfig {
             name: pm_updates::DEFAULT_BINARY_INDEX_NAME.to_string(),
@@ -225,7 +229,8 @@ impl Service {
             auto_apply: false,
             needs_restart: true,
             notify: true,
-            github_repo: Some("VLOD-ZDOV/portmaster-rust".to_string()),
+            github_repo: None,
+            disabled: true,
             ..pm_updates::UpdaterConfig::default()
         };
         #[cfg(target_os = "linux")]
@@ -1918,9 +1923,9 @@ fn register_options(config: &Config, options: &Options) -> anyhow::Result<()> {
         ConfigOption::new(
             "GitHub Release Repository",
             CFG_GITHUB_RELEASE_REPO,
-            "GitHub repository ('owner/repo') to check for software updates.",
+            "Unused in this build: binary updates and GitHub UI downloads are disabled because they are not signature-verified. Kept so existing settings still load.",
             pm_config::OPT_TYPE_STRING,
-            Value::String("VLOD-ZDOV/portmaster-rust".to_string()),
+            Value::String(String::new()),
         )
         .with_expertise_level(pm_config::EXPERTISE_LEVEL_DEVELOPER)
         .with_annotation(pm_config::DISPLAY_ORDER_ANNOTATION, json!(-10))

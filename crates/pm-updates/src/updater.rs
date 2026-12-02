@@ -368,6 +368,12 @@ impl Updater {
         mut ignore_version: bool,
         force_apply: bool,
     ) -> Result<()> {
+        if self.config().disabled {
+            return Err(UpdateError::Message(format!(
+                "updates/{}: updates are disabled in this build",
+                self.config().name
+            )));
+        }
         if self.running.swap(true, Ordering::SeqCst) {
             return Err(UpdateError::Running);
         }

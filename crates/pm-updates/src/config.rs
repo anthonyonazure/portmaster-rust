@@ -52,6 +52,10 @@ pub struct UpdaterConfig {
     pub post_upgrade_commands: Vec<UpdateCommandConfig>,
     /// Optional GitHub repository (`owner/repo`) to check for releases instead of index files.
     pub github_repo: Option<String>,
+    /// When set, this updater never checks, downloads or applies anything.
+    /// Used for the binary updater in builds that do not publish signed
+    /// binary updates, so no file in the binary directory can be replaced.
+    pub disabled: bool,
 }
 
 /// An obvious configuration error.
