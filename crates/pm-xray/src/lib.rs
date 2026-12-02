@@ -341,6 +341,21 @@ pub fn binary_location_is_trusted(_path: &Path, _bin_dir: &Path) -> bool {
     true
 }
 
+/// Whether a path names an Xray executable: its file name must be `xray` or
+/// `xray-rust` (optionally with `.exe`), compared case-insensitively.
+///
+/// Security: the root / SYSTEM service starts this file with
+/// `run -config <file>`. Without a name check, anyone with API control could
+/// make it start any other program that sits in a trusted directory.
+pub fn is_allowed_xray_binary_name(path: &str) -> bool {
+    let name = path
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(name.as_str(), "xray" | "xray.exe" | "xray-rust" | "xray-rust.exe")
+}
+
 /// Normalizes a Windows path for prefix comparison: strips the `\\?\`
 /// verbatim prefix that `canonicalize` adds, turns `/` into `\`, lowercases
 /// ASCII and drops trailing separators. Returns `None` for anything that is not
@@ -397,6 +412,10 @@ pub fn windows_path_within_roots(candidate: &str, roots: &[String]) -> bool {
 pub fn xray_binary_path(configured: &str, data_dir: &Path, bin_dir: &Path) -> Option<String> {
     if !configured.is_empty() {
         let path = Path::new(configured);
+        if !is_allowed_xray_binary_name(configured) {
+            tracing::warn!(path = %configured, "xray: refusing configured binary: the file must be named xray or xray-rust");
+            return None;
+        }
         if path.is_file() {
             if !binary_location_is_trusted(path, bin_dir) {
                 tracing::warn!(
@@ -429,7 +448,18 @@ pub fn xray_binary_path(configured: &str, data_dir: &Path, bin_dir: &Path) -> Op
         // start whatever it finds there.
         #[cfg(windows)]
         {
-            tracing::warn!(name = %configured, "xray: bare binary names are not resolved via PATH on Windows; configure a full path in the Portmaster binary directory or Program Files");
+            let mut names = vec![configured.to_string()];
+            if !configured.to_lowercase().ends_with(".exe") {
+                names.push(format!("{configured}.exe"));
+            }
+            for name in &names {
+                for candidate in [bin_dir.join(name), bin_dir.join("xray").join(name)] {
+                    if candidate.is_file() && binary_location_is_trusted(&candidate, bin_dir) {
+                        return Some(candidate.to_string_lossy().into_owned());
+                    }
+                }
+            }
+            tracing::warn!(name = %configured, "xray: bare binary names are only looked up in the Portmaster binary directory on Windows (never PATH)");
             return None;
         }
         #[cfg(not(windows))]
@@ -1656,6 +1686,44 @@ fn extract_dat_categories(path: &Path, limit: usize) -> Vec<String> {
 mod tests {
     use super::*;
 
+    /// Security regression: only files named xray / xray-rust are started.
+    #[test]
+    fn only_xray_named_binaries_are_allowed() {
+        for ok in [
+            "xray",
+            "xray-rust",
+            "/usr/local/bin/xray",
+            r"C:\Program Files\Portmaster\xray\XRAY-RUST.EXE",
+            r"C:\Program Files\v2rayN\bin\xray\xray.exe",
+            "xray-rust.exe",
+        ] {
+            assert!(is_allowed_xray_binary_name(ok), "{ok}");
+        }
+        for bad in [
+            r"C:\Windows\System32\cmd.exe",
+            r"C:\Program Files\Portmaster\portmaster.exe",
+            "/bin/sh",
+            "/usr/bin/xray-evil",
+            "xray.exe.bat",
+            "",
+        ] {
+            assert!(!is_allowed_xray_binary_name(bad), "{bad}");
+        }
+
+        // A configured path with another name is refused even if it exists.
+        let dir = std::env::temp_dir().join(format!("xray-name-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let other = dir.join("not-xray");
+        std::fs::write(&other, b"").unwrap();
+        assert!(xray_binary_path(&other.to_string_lossy(), &dir, &dir).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Windows path normalization used by the SYSTEM-service trust check.
     #[test]
     fn normalizes_windows_paths() {
@@ -1738,7 +1806,7 @@ mod tests {
         }
         assert!(xray_binary_path("/non/existent/path/xray", &temp, &temp).is_none());
 
-        let dummy_exe = temp.join("dummy-test.exe");
+        let dummy_exe = temp.join("xray.exe");
         std::fs::write(&dummy_exe, b"").unwrap();
         #[cfg(unix)]
         {
