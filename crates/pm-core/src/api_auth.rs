@@ -1,14 +1,18 @@
 //! Authentication of local API clients by the requesting process.
 //!
-//! Port of Go `service/firewall/api.go`: normally the process that owns the
-//! client end of the TCP connection is looked up and access is granted when the
-//! process (or one of its two parents) is a trusted binary.
+//! Port of Go `service/firewall/api.go`: the process that owns the client end
+//! of the TCP connection is looked up and access is granted only when the
+//! process (or one of its two parents) is a trusted binary, i.e. lives in the
+//! bin directory or is listed with `--allowed-clients`.
 //!
-//! Known local-UI exception: a loopback request with a trusted `Origin` is
-//! granted `PERMIT_SELF` without process lookup, and on Windows a loopback
-//! request without `Origin` is granted as well. This keeps the browser/Tauri UI
-//! working but means local processes can access the API. Do not treat this as
-//! process-based authentication on those paths.
+//! There is deliberately no shortcut for loopback requests or for requests
+//! carrying a trusted `Origin` header: any local program can send any header,
+//! so such a shortcut would let every local process control the firewall (and,
+//! through the Xray binary setting, run code as root). Browsers that are not a
+//! trusted binary need an API key or Development Mode, as in upstream.
+//!
+//! Unix socket peers are trusted when their binary lives in the bin directory
+//! (or is an allowed client), or when they run as root or as the core's user.
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Component, Path, PathBuf};
@@ -253,11 +257,10 @@ impl Authenticator for ApiAuthenticator {
                                 std::fs::canonicalize(c)
                                     .map(|allowed| allowed == real_path)
                                     .unwrap_or(false)
-                            })
-                            || real_path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .is_some_and(|n| n == "portmaster-qt" || n == "portmaster");
+                            });
+                        // Security: trust by real location only. A binary that is
+                        // merely *named* portmaster/portmaster-qt can live anywhere,
+                        // e.g. in a user's home directory.
                         if trusted_bin {
                             return Ok(Some(
                                 AuthToken::new(PERMIT_SELF, PERMIT_SELF)
@@ -267,7 +270,11 @@ impl Authenticator for ApiAuthenticator {
                     }
                 }
             }
-            if uid == Some(euid) || (euid == 0 && uid.is_some()) {
+            // Security: only the core's own user or root may use the socket
+            // without a trusted binary. The socket is world-connectable (0666)
+            // so desktop UIs can reach it; granting every peer UID when the
+            // core runs as root would hand any local user full control.
+            if uid == Some(euid) || uid == Some(0) {
                 let mut token = AuthToken::new(PERMIT_SELF, PERMIT_SELF);
                 if let Some(proc_info) = auth_proc {
                     token = token.with_process(proc_info);
@@ -288,22 +295,14 @@ impl Authenticator for ApiAuthenticator {
             return Ok(None);
         }
 
-        // Loopback clients (Angular Web UI, browser, or Tauri app):
-        // Allow full access so the WebSocket API and dashboard load without authentication errors.
-        if client.ip().is_loopback() {
-            if let Some(origin) = request.header("origin") {
-                if pm_api::origin_allowed(origin, &request.host, false) {
-                    return Ok(Some(AuthToken::new(PERMIT_SELF, PERMIT_SELF)));
-                }
+        // Security: an Origin header never grants access. Any local process can
+        // send any Origin it likes, so it proves nothing about who is calling.
+        // Disallowed origins are still refused here (the router refuses them
+        // too); allowed ones fall through to the process check below, exactly
+        // like upstream Go `apiAuthenticator`.
+        if let Some(origin) = request.header("origin") {
+            if !pm_api::origin_allowed(origin, &request.host, false) {
                 return Err(AuthError::Denied("Cross-Origin Request Denied.".to_string()));
-            }
-
-            #[cfg(windows)]
-            {
-                // On Windows, /proc process attribution is unavailable. Loopback requests
-                // without an untrusted Origin (native portmaster.exe Tauri UI, PowerShell,
-                // same-origin browser GET requests) are granted PERMIT_SELF.
-                return Ok(Some(AuthToken::new(PERMIT_SELF, PERMIT_SELF)));
             }
         }
 
@@ -697,6 +696,102 @@ For production use please create an API key in the settings.",
         let message = denied_message(auth.authenticate(&request()));
         assert_eq!(message, DENIED_MSG_UNIDENTIFIED);
         assert_eq!(*lookup.pid_calls.lock().unwrap(), AUTH_TRIES);
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    fn request_with_origin(origin: &str) -> Request {
+        let mut request = request();
+        request.host = "127.0.0.1:817".to_string();
+        request
+            .header
+            .insert("origin", http::HeaderValue::from_str(origin).unwrap());
+        request
+    }
+
+    /// Security regression: a trusted-looking Origin header must not replace
+    /// the process check. Any local program can send any Origin.
+    #[test]
+    fn origin_header_does_not_bypass_process_check() {
+        let e = env("origin-bypass");
+        // Each Origin is one the router accepts for the given Host, so only the
+        // process check stands between the caller and full rights.
+        for (origin, host) in [
+            ("http://127.0.0.1:817", "127.0.0.1:817"),
+            ("http://localhost:817", "localhost:817"),
+            ("chrome-extension://anything", "127.0.0.1:817"),
+        ] {
+            let lookup = FakeLookup::new(100, vec![proc(100, 1, &e.outside)]);
+            let (auth, lookup) = authenticator(lookup, &e, vec![]);
+            let mut request = request_with_origin(origin);
+            request.host = host.to_string();
+            let message = denied_message(auth.authenticate(&request));
+            assert!(
+                message.contains("not authorized"),
+                "origin {origin} must not grant access, got: {message}"
+            );
+            assert!(*lookup.pid_calls.lock().unwrap() >= 1, "process check must run");
+        }
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// A trusted binary that sends an allowed Origin still gets access.
+    #[test]
+    fn trusted_process_with_allowed_origin_is_granted() {
+        let e = env("origin-trusted");
+        let lookup = FakeLookup::new(100, vec![proc(100, 1, &e.inside)]);
+        let (auth, _) = authenticator(lookup, &e, vec![]);
+        let token = auth
+            .authenticate(&request_with_origin("http://127.0.0.1:817"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(token.write, PERMIT_SELF);
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// A disallowed Origin is refused before any process lookup.
+    #[test]
+    fn foreign_origin_is_denied() {
+        let e = env("origin-foreign");
+        let lookup = FakeLookup::new(100, vec![proc(100, 1, &e.inside)]);
+        let (auth, lookup) = authenticator(lookup, &e, vec![]);
+        let message = denied_message(auth.authenticate(&request_with_origin("https://evil.example")));
+        assert_eq!(message, "Cross-Origin Request Denied.");
+        assert_eq!(*lookup.pid_calls.lock().unwrap(), 0);
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// Security regression: on the Unix socket, a binary that is only *named*
+    /// `portmaster` outside the bin dir, run by another user, is refused.
+    #[cfg(unix)]
+    #[test]
+    fn unix_socket_untrusted_peer_is_denied() {
+        let e = env("unix-untrusted");
+        let fake = e.dir.join("portmaster");
+        std::fs::write(&fake, b"x").unwrap();
+        let euid = nix::unistd::Uid::current().as_raw();
+        let other_uid = if euid == 4242 { 4243 } else { 4242 };
+        let lookup = FakeLookup::new(100, vec![proc(100, 1, &fake)]);
+        let (auth, _) = authenticator(lookup, &e, vec![]);
+        let mut request = request();
+        request.remote_addr = format!("unix:uid={other_uid}:pid=100");
+        let message = denied_message(auth.authenticate(&request));
+        assert_eq!(message, "Unauthorized Unix socket peer.");
+        let _ = std::fs::remove_dir_all(&e.dir);
+    }
+
+    /// A Unix socket peer whose binary lives in the bin dir is trusted.
+    #[cfg(unix)]
+    #[test]
+    fn unix_socket_trusted_binary_is_granted() {
+        let e = env("unix-trusted");
+        let euid = nix::unistd::Uid::current().as_raw();
+        let other_uid = if euid == 4242 { 4243 } else { 4242 };
+        let lookup = FakeLookup::new(100, vec![proc(100, 1, &e.inside)]);
+        let (auth, _) = authenticator(lookup, &e, vec![]);
+        let mut request = request();
+        request.remote_addr = format!("unix:uid={other_uid}:pid=100");
+        let token = auth.authenticate(&request).unwrap().unwrap();
+        assert_eq!(token.write, PERMIT_SELF);
         let _ = std::fs::remove_dir_all(&e.dir);
     }
 
