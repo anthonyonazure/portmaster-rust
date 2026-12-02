@@ -609,6 +609,12 @@ fn binary_specific_domain_permit_keeps_dns_records_despite_block_internet() {
 /// mixed-case aliases cannot slip past lower-case filter lists and rules.
 #[tokio::test]
 async fn mixed_case_cnames_are_normalized() {
+    // `Name::from_str` runs IDNA processing, which lower-cases ASCII, so the
+    // other helpers cannot express this case. A response parsed from the
+    // wire keeps the letter case the DNS server sent; `from_ascii` does too.
+    let target = Name::from_ascii("CDN.Tracker.EXAMPLE.net.").unwrap();
+    assert_eq!(target.to_string(), "CDN.Tracker.EXAMPLE.net.");
+
     let fx = fx(permit());
     let conn = dns_conn(&fx, "www.example.com.");
     let q = Query::new("www.example.com.", RecordType::A);
@@ -616,8 +622,12 @@ async fn mixed_case_cnames_are_normalized() {
         "www.example.com.",
         IpScope::Global,
         vec![
-            cname("www.example.com.", "CDN.Tracker.EXAMPLE.net."),
-            a("CDN.Tracker.EXAMPLE.net.", "93.184.216.34"),
+            Record::from_rdata(
+                Name::from_ascii("www.example.com.").unwrap(),
+                17,
+                RData::CNAME(CNAME(target.clone())),
+            ),
+            Record::from_rdata(target, 17, RData::A(A(Ipv4Addr::new(93, 184, 216, 34)))),
         ],
     );
     let (out, _) = fx.hook.filter_resolved_dns(&conn, &q, rr).await;
