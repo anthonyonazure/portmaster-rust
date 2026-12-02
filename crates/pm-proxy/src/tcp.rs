@@ -45,23 +45,18 @@ impl TcpProxy {
         decider: SharedDecider,
         config: TcpProxyConfig,
     ) -> io::Result<Self> {
-        let domain = match addr {
-            SocketAddr::V4(_) => socket2::Domain::IPV4,
-            SocketAddr::V6(_) => socket2::Domain::IPV6,
+        let mut attempt = 0;
+        let listener = loop {
+            match bind_listener(addr) {
+                Err(error)
+                    if error.kind() == io::ErrorKind::AddrInUse && attempt < BIND_RETRIES =>
+                {
+                    attempt += 1;
+                    tokio::time::sleep(BIND_RETRY_DELAY).await;
+                }
+                result => break result?,
+            }
         };
-        let socket = socket2::Socket::new(domain, socket2::Type::STREAM, None)?;
-        socket.set_nonblocking(true)?;
-        let _ = socket.set_reuse_address(true);
-        #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
-        let _ = socket.set_reuse_port(true);
-        if addr.is_ipv6() {
-            let _ = socket.set_only_v6(true);
-        }
-        let sock_addr = socket2::SockAddr::from(addr);
-        socket.bind(&sock_addr)?;
-        socket.listen(1024)?;
-        let std_listener: std::net::TcpListener = socket.into();
-        let listener = TcpListener::from_std(std_listener)?;
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
         Ok(Self {
             listener,
@@ -172,6 +167,63 @@ impl TcpProxy {
     pub fn stop(&self) {
         self.running.store(false, Ordering::SeqCst);
         let _ = self.shutdown_tx.send(true);
+    }
+}
+
+/// Retries for a port that is still held by a listener being shut down.
+const BIND_RETRIES: u32 = 20;
+const BIND_RETRY_DELAY: Duration = Duration::from_millis(100);
+
+fn bind_listener(addr: SocketAddr) -> io::Result<TcpListener> {
+    let domain = match addr {
+        SocketAddr::V4(_) => socket2::Domain::IPV4,
+        SocketAddr::V6(_) => socket2::Domain::IPV6,
+    };
+    let socket = socket2::Socket::new(domain, socket2::Type::STREAM, None)?;
+    socket.set_nonblocking(true)?;
+    // Security: SO_REUSEADDR only on Unix, where it merely allows rebinding
+    // while old connections sit in TIME_WAIT. On Windows it lets another
+    // socket, even one opened by a different, non-admin user, bind the same
+    // port, after which Windows hands new connections to either listener
+    // (Microsoft, "Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE"). Go's net
+    // package leaves it off on Windows for the same reason.
+    #[cfg(unix)]
+    let _ = socket.set_reuse_address(true);
+    #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
+    let _ = socket.set_reuse_port(true);
+    if addr.is_ipv6() {
+        let _ = socket.set_only_v6(true);
+    }
+    let sock_addr = socket2::SockAddr::from(addr);
+    socket.bind(&sock_addr)?;
+    socket.listen(1024)?;
+    let std_listener: std::net::TcpListener = socket.into();
+    TcpListener::from_std(std_listener)
+}
+
+/// Security regression (Windows only; the rule differs on Unix): another
+/// socket must not be able to join the proxy's port with SO_REUSEADDR.
+#[cfg(all(test, windows))]
+mod windows_tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn port_cannot_be_shared_on_windows() {
+        let decider: SharedDecider =
+            Arc::new(|_, _| Err("no pending request".to_string()));
+        let proxy = TcpProxy::bind(
+            "0.0.0.0:0".parse().unwrap(),
+            decider,
+            TcpProxyConfig::default(),
+        )
+        .await
+        .unwrap();
+        let port = proxy.local_addr().unwrap().port();
+        let intruder =
+            socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+        intruder.set_reuse_address(true).unwrap();
+        let addr: SocketAddr = format!("0.0.0.0:{port}").parse().unwrap();
+        assert!(intruder.bind(&addr.into()).is_err());
     }
 }
 

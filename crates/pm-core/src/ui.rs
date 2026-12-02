@@ -532,6 +532,13 @@ pub fn bind_tcp_listener(addr: std::net::SocketAddr) -> std::io::Result<tokio::n
     };
     let socket = socket2::Socket::new(domain, socket2::Type::STREAM, None)?;
     socket.set_nonblocking(true)?;
+    // Security: SO_REUSEADDR only on Unix, where it merely allows rebinding
+    // while old connections sit in TIME_WAIT. On Windows it lets another
+    // socket, even one opened by a different, non-admin user, bind the same
+    // port, after which Windows hands new connections to either listener
+    // (Microsoft, "Using SO_REUSEADDR and SO_EXCLUSIVEADDRUSE"). Go's net
+    // package leaves it off on Windows for the same reason.
+    #[cfg(unix)]
     let _ = socket.set_reuse_address(true);
     #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
     let _ = socket.set_reuse_port(true);
