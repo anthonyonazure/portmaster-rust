@@ -318,10 +318,21 @@ fn svcb_hints(svcb: &SVCB, ips: &mut Vec<IpAddr>) {
 
 fn svcb_target(rr: &Record, svcb: &SVCB, cnames: &mut HashMap<String, String>) {
     // Ignore "" and ".".
-    let target = format_name(&svcb.target_name);
+    let target = dns_name_key(&format_name(&svcb.target_name));
     if target.len() >= 2 {
-        cnames.insert(format_name(&rr.name), target);
+        cnames.insert(dns_name_key(&format_name(&rr.name)), target);
     }
+}
+
+/// DNS names compare case-insensitively (ASCII only, RFC 4343), but filter
+/// lists and endpoint rules are stored and matched in lower case.
+///
+/// Security: alias (CNAME) targets come from the answering DNS server in
+/// whatever case it chooses. Without normalizing them, a tracker hiding
+/// behind an alias ("CNAME cloaking") could mix letter case to slip past
+/// filter lists and block rules.
+fn dns_name_key(name: &str) -> String {
+    name.to_ascii_lowercase()
 }
 
 /// Go `UpdateIPsAndCNAMEs`, without the connection: collects the IPs and the
@@ -333,7 +344,10 @@ pub fn collect_ips_and_cnames(q: &Query, rr: &RRCache) -> (Vec<IpAddr>, Resolved
     for record in rr.answer.iter().chain(rr.extra.iter()) {
         match &record.data {
             RData::CNAME(target) => {
-                cnames.insert(format_name(&record.name), format_name(&target.0));
+                cnames.insert(
+                    dns_name_key(&format_name(&record.name)),
+                    dns_name_key(&format_name(&target.0)),
+                );
             }
             RData::A(a) => ips.push(IpAddr::V4(a.0)),
             RData::AAAA(aaaa) => ips.push(IpAddr::V6(aaaa.0)),
