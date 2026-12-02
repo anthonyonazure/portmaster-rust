@@ -1,0 +1,36 @@
+[package]
+name = "pm-firewall"
+version = "0.1.0"
+edition.workspace = true
+description = "Connection verdict deciders of the Portmaster firewall"
+license.workspace = true
+
+[dependencies]
+async-trait.workspace = true
+hickory-proto.workspace = true
+parking_lot.workspace = true
+pm-config = { path = "../pm-config" }
+pm-endpoints = { path = "../pm-endpoints" }
+pm-interception = { path = "../pm-interception" }
+pm-intel = { path = "../pm-intel" }
+pm-nameserver = { path = "../pm-nameserver" }
+pm-netenv = { path = "../pm-netenv" }
+pm-netstate = { path = "../pm-netstate" }
+pm-notifications = { path = "../pm-notifications" }
+pm-network = { path = "../pm-network" }
+pm-process = { path = "../pm-process" }
+pm-profile = { path = "../pm-profile" }
+pm-resolver = { path = "../pm-resolver" }
+psl.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+pm-database = { path = "../pm-database" }
+
+[lints]
+workspace = true

@@ -1,8 +1,10 @@
 import { INTEGRATION_SERVICE, IntegrationService } from 'src/app/integration';
 import { ConnectedPosition } from '@angular/cdk/overlay';
-import { ChangeDetectionStrategy, ChangeDetectorRef, Component, EventEmitter, Inject, OnInit, Output, inject } from '@angular/core';
+import { ChangeDetectionStrategy, ChangeDetectorRef, Component, DestroyRef, EventEmitter, Inject, OnInit, Output, inject } from '@angular/core';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { ConfigService, DebugAPI, PortapiService, SPNService, StringSetting, BoolSetting } from '@safing/portmaster-api';
 import { tap } from 'rxjs/operators';
+import { I18nService } from 'src/i18n';
 import { AppComponent } from 'src/app/app.component';
 import { NotificationType, NotificationsService, StatusService, VersionStatus, GetModuleState, ControlPauseStateData } from 'src/app/services';
 import { ActionIndicatorService } from 'src/app/shared/action-indicator';
@@ -23,6 +25,7 @@ import { TauriIntegrationService } from 'src/app/integration/taur-app';
 })
 export class NavigationComponent implements OnInit {
   private readonly integration = inject(INTEGRATION_SERVICE);
+  private readonly destroyRef = inject(DestroyRef);
 
   /** Emits the current portapi connection state on changes. */
   readonly connected$ = this.portapi.connected$;
@@ -42,11 +45,11 @@ export class NavigationComponent implements OnInit {
   get isPausedSPN(): boolean { return this.pauseState?.SPN===true; }
   get pauseInfo(): string {
     if (this.pauseState?.Interception===true && this.pauseState?.SPN===true) 
-      return 'Portmaster and SPN are paused';
+      return this.i18n.t('pause.both');
     else if (this.pauseState?.Interception===true)
-      return 'Portmaster is paused';
+      return this.i18n.t('pause.pm');
     else if (this.pauseState?.SPN===true)
-      return 'SPN is paused';
+      return this.i18n.t('pause.spn');
     return '';
   }
   get pauseInfoTillTime(): string {
@@ -54,7 +57,7 @@ export class NavigationComponent implements OnInit {
       const date = new Date(this.pauseState.TillTime);
       if (isNaN(date.getTime()) || date.getTime() < Date.now())
         return '';    
-      return `Auto-resume at ${date.toLocaleTimeString(undefined, { hour12: false })}`;
+      return this.i18n.t('pause.autoResume', { time: date.toLocaleTimeString(undefined, { hour12: false }) });
     }
     return '';
   }
@@ -84,7 +87,8 @@ export class NavigationComponent implements OnInit {
     private actionIndicator: ActionIndicatorService,
     private notificationService: NotificationsService,
     private spnService: SPNService,
-    private cdr: ChangeDetectorRef
+    private cdr: ChangeDetectorRef,
+    private i18n: I18nService,
   ) { }
 
   dropDownPositions: ConnectedPosition[] = [
@@ -97,6 +101,11 @@ export class NavigationComponent implements OnInit {
   ]
 
   ngOnInit() {
+    // OnPush view: refresh translated strings when the UI language changes.
+    this.i18n.language$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => this.cdr.markForCheck());
+
     const mql = window.matchMedia('(max-width: 1200px)');
 
     if (mql.matches) {
@@ -202,8 +211,8 @@ export class NavigationComponent implements OnInit {
         })
       )
       .subscribe(this.actionIndicator.httpObserver(
-        'Reloading UI ...',
-        'Failed to Reload UI',
+        this.i18n.t('nav.reloadingUI'),
+        this.i18n.t('nav.reloadUIFailed'),
       ))
   }
 
@@ -211,8 +220,8 @@ export class NavigationComponent implements OnInit {
   reinitSPN(_: Event) {
     this.portapi.reinitSPN()
       .subscribe(this.actionIndicator.httpObserver(
-        'Re-initialized SPN',
-        'Failed to re-initialize the SPN'
+        this.i18n.t('nav.spnReinitialized'),
+        this.i18n.t('nav.spnReinitFailed')
       ))
   }
 
@@ -220,8 +229,8 @@ export class NavigationComponent implements OnInit {
   logoutCompletely(_: Event) {
     this.spnService.logout(true)
       .subscribe(this.actionIndicator.httpObserver(
-        'Logout',
-        'You have been logged out of the SPN completely.'
+        this.i18n.t('dash.logout'),
+        this.i18n.t('dash.logoutDone')
       ))
   }
 
@@ -232,16 +241,16 @@ export class NavigationComponent implements OnInit {
   clearDNSCache(_: Event) {
     this.portapi.clearDNSCache()
       .subscribe(this.actionIndicator.httpObserver(
-        'DNS Cache Cleared',
-        'Failed to Clear DNS Cache.',
+        this.i18n.t('nav.dnsCacheCleared'),
+        this.i18n.t('nav.dnsCacheClearFailed'),
       ))
   }
 
   cleanupHistory(_: Event) {
     this.portapi.cleanupHistory()
       .subscribe(this.actionIndicator.httpObserver(
-        'Network History Cleaned Up',
-        'Failed to Cleanup Network History.'
+        this.i18n.t('nav.historyCleaned'),
+        this.i18n.t('nav.historyCleanFailed')
       ))
   }
 
@@ -254,8 +263,8 @@ export class NavigationComponent implements OnInit {
   downloadUpdates(event: Event) {
     this.portapi.checkForUpdates()
       .subscribe(this.actionIndicator.httpObserver(
-        'Downloading Updates ...',
-        'Failed to Check for Updates',
+        this.i18n.t('nav.updatesDownloading'),
+        this.i18n.t('nav.updatesCheckFailed'),
       ))
   }
 
@@ -282,8 +291,8 @@ export class NavigationComponent implements OnInit {
 
     this.portapi.restartPortmaster()
       .subscribe(this.actionIndicator.httpObserver(
-        'Restarting ...',
-        'Failed to Restart',
+        this.i18n.t('nav.restarting'),
+        this.i18n.t('nav.restartFailed'),
       ))
   }
 
@@ -295,8 +304,8 @@ export class NavigationComponent implements OnInit {
 
     this.portapi.pause(duration, false)
       .subscribe(this.actionIndicator.httpObserver(
-        'Pausing ...',
-        'Failed to Pause',
+        this.i18n.t('nav.pausing'),
+        this.i18n.t('nav.pauseFailed'),
       ))
   }
   pauseSPN(event: Event, duration: number) {
@@ -307,8 +316,8 @@ export class NavigationComponent implements OnInit {
 
     this.portapi.pause(duration, true)
       .subscribe(this.actionIndicator.httpObserver(
-        'Pausing SPN...',
-        'Failed to Pause SPN',
+        this.i18n.t('nav.pausingSPN'),
+        this.i18n.t('nav.pauseSPNFailed'),
       ))
   }
   resume(event: Event) {
@@ -317,18 +326,18 @@ export class NavigationComponent implements OnInit {
     event.preventDefault();
     event.stopPropagation();
 
-    let msg = 'Resuming ...';
+    let msg = this.i18n.t('nav.resuming');
     if (this.pauseState?.Interception===true && this.pauseState?.SPN===true) 
-      msg = 'Resuming Portmaster and SPN ...';
+      msg = this.i18n.t('nav.resumingBoth');
     else if (this.pauseState?.Interception===true)
-      msg = 'Resuming Portmaster ...';
+      msg = this.i18n.t('nav.resumingPM');
     else if (this.pauseState?.SPN===true)
-      msg = 'Resuming SPN ...';
+      msg = this.i18n.t('nav.resumingSPN');
 
     this.portapi.resume()
       .subscribe(this.actionIndicator.httpObserver(
         msg,
-        'Failed to Resume',
+        this.i18n.t('nav.resumeFailed'),
       ))
   }
     
@@ -339,7 +348,7 @@ export class NavigationComponent implements OnInit {
    */
   openDataDir(event: Event) {
     this.integration.openDir('data')
-      .catch(err => this.actionIndicator.error('Failed to open data directory', err));
+      .catch(err => this.actionIndicator.error(this.i18n.t('nav.dataDirFailed'), err));
   }
 
   openChangeLog() {
@@ -354,8 +363,8 @@ export class NavigationComponent implements OnInit {
   resetBroadcastState() {
     this.portapi.resetBroadcastState()
       .subscribe(this.actionIndicator.httpObserver(
-        'Notifications State Cleared',
-        'Failed to Reset Notifications State.',
+        this.i18n.t('nav.notificationsCleared'),
+        this.i18n.t('nav.notificationsClearFailed'),
       ))
   }
 
@@ -372,7 +381,7 @@ export class NavigationComponent implements OnInit {
         },
         err => {
           console.error(err);
-          this.actionIndicator.error('Failed loading debug data', err);
+          this.actionIndicator.error(this.i18n.t('nav.debugLoadFailed'), err);
         }
       )
   }

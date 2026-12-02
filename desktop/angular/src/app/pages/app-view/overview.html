@@ -1,7 +1,7 @@
 <div class="flex flex-row justify-between items-center mb-4">
   <input
     type="text"
-    placeholder="Search"
+    [placeholder]="'common.search' | t: undefined : ('' | i18nVersion)"
     [ngModel]="searchTerm"
     (ngModelChange)="searchApps($event)"
     [autoFocus]="true"
@@ -11,16 +11,16 @@
 
 <div class="header-title">
   <h1>
-    All Apps
+    {{ 'app.allApps' | t: undefined : ('' | i18nVersion) }}
     <sfng-tipup key="appsTitle"></sfng-tipup>
   </h1>
   <div class="flex-grow"></div>
 
   <app-menu #profileMenu>
-    <app-menu-item (click)="createProfile()">Create profile</app-menu-item>
-    <app-menu-item (click)="importProfile()">Import Profile</app-menu-item>
+    <app-menu-item (click)="createProfile()">{{ 'app.createProfile' | t: undefined : ('' | i18nVersion) }}</app-menu-item>
+    <app-menu-item (click)="importProfile()">{{ 'app.importProfile' | t: undefined : ('' | i18nVersion) }}</app-menu-item>
     <app-menu-item (click)="selectMode = true"
-      >Merge or Delete profiles</app-menu-item
+      >{{ 'app.mergeDelete' | t: undefined : ('' | i18nVersion) }}</app-menu-item
     >
   </app-menu>
 
@@ -31,7 +31,7 @@
       useContent="true"
     >
       <div class="flex flex-row gap-2 items-center text-xs font-light">
-        Manage
+        {{ 'app.manage' | t: undefined : ('' | i18nVersion) }}
 
         <svg
           xmlns="http://www.w3.org/2000/svg"
@@ -53,17 +53,17 @@
     <ng-container *ngIf="selectMode">
       <app-menu #selectionMenu>
         <app-menu-item (click)="openMergeDialog()"
-          >Merge Profiles</app-menu-item
+          >{{ 'app.mergeProfiles' | t: undefined : ('' | i18nVersion) }}</app-menu-item
         >
         <app-menu-item (click)="deleteSelectedProfiles()"
-          >Delete Profiles</app-menu-item
+          >{{ 'app.deleteProfiles' | t: undefined : ('' | i18nVersion) }}</app-menu-item
         >
-        <app-menu-item (click)="selectMode = false">Cancel</app-menu-item>
+        <app-menu-item (click)="selectMode = false">{{ 'common.cancel2' | t: undefined : ('' | i18nVersion) }}</app-menu-item>
       </app-menu>
 
       <app-menu-trigger [menu]="selectionMenu" useContent="true">
         <div class="flex flex-row gap-2 items-center text-xs font-light">
-          {{ selectedProfileCount}} selected
+          {{ selectedProfileCount}} {{ 'app.selected' | t: undefined : ('' | i18nVersion) }}
 
           <svg
             xmlns="http://www.w3.org/2000/svg"
@@ -85,10 +85,61 @@
   </div>
 </div>
 
+<div class="flex flex-row flex-wrap items-center justify-between gap-2 px-3 py-2 mb-3 rounded bg-gray-200 border border-gray-400 text-xs">
+  <div class="flex flex-row flex-wrap items-center gap-2">
+    <span class="text-secondary font-medium">{{ 'app.globalRoutingLabel' | t: undefined : ('' | i18nVersion) }}</span>
+    <div class="inline-flex overflow-hidden border border-gray-500 rounded bg-gray-300 text-xxs">
+      <button type="button" (click)="setGlobalRouteByDefault(false)"
+        class="px-2.5 py-1 transition-colors cursor-pointer"
+        [ngClass]="!globalRouteByDefault ? 'bg-blue text-white font-medium' : 'text-secondary hover:text-primary'">
+        {{ 'xray.modeSelective' | t: undefined : ('' | i18nVersion) }}
+      </button>
+      <button type="button" (click)="setGlobalRouteByDefault(true)"
+        class="px-2.5 py-1 transition-colors cursor-pointer border-l border-gray-500"
+        [ngClass]="globalRouteByDefault ? 'bg-blue text-white font-medium' : 'text-secondary hover:text-primary'">
+        {{ 'xray.modeAllVpn' | t: undefined : ('' | i18nVersion) }}
+      </button>
+    </div>
+
+    <button type="button" (click)="resetAllToDirect()" [disabled]="resettingRouting"
+      class="px-2.5 py-1 text-xxs rounded border border-gray-500 bg-gray-300 hover:bg-gray-400 text-primary cursor-pointer">
+      {{ 'app.resetAllDirect' | t: undefined : ('' | i18nVersion) }}
+    </button>
+  </div>
+
+  <div class="flex flex-row flex-wrap items-center gap-1.5 text-xxs">
+    <button type="button" (click)="setRoutingFilter('all')"
+      class="px-2 py-1 rounded border cursor-pointer transition-colors"
+      [ngClass]="routingFilter === 'all' ? 'border-blue bg-blue text-white font-medium' : 'border-gray-500 bg-gray-300 text-secondary hover:text-primary'">
+      {{ 'app.routeFilterAll' | t: undefined : ('' | i18nVersion) }} ({{ routeCounts.all }})
+    </button>
+    <button type="button" (click)="setRoutingFilter('vpn')"
+      class="px-2 py-1 rounded border cursor-pointer transition-colors"
+      [ngClass]="routingFilter === 'vpn' ? 'border-blue bg-blue text-white font-medium' : 'border-gray-500 bg-gray-300 text-secondary hover:text-primary'">
+      {{ 'app.routeFilterVpn' | t: undefined : ('' | i18nVersion) }} ({{ routeCounts.vpn }})
+    </button>
+    <button type="button" (click)="setRoutingFilter('direct')"
+      class="px-2 py-1 rounded border cursor-pointer transition-colors"
+      [ngClass]="routingFilter === 'direct' ? 'border-blue bg-blue text-white font-medium' : 'border-gray-500 bg-gray-300 text-secondary hover:text-primary'">
+      {{ 'app.routeFilterDirect' | t: undefined : ('' | i18nVersion) }} ({{ routeCounts.direct }})
+    </button>
+    <button type="button" (click)="setRoutingFilter('custom')"
+      class="px-2 py-1 rounded border cursor-pointer transition-colors"
+      [ngClass]="routingFilter === 'custom' ? 'border-blue bg-blue text-white font-medium' : 'border-gray-500 bg-gray-300 text-secondary hover:text-primary'">
+      {{ 'app.routeFilterCustom' | t: undefined : ('' | i18nVersion) }} ({{ routeCounts.custom }})
+    </button>
+    <button *ngIf="splitTunEnabled || routeCounts.splittun > 0" type="button" (click)="setRoutingFilter('splittun')"
+      class="px-2 py-1 rounded border cursor-pointer transition-colors"
+      [ngClass]="routingFilter === 'splittun' ? 'border-yellow-400 bg-yellow-500 bg-opacity-30 text-primary font-medium' : 'border-gray-500 bg-gray-300 text-secondary hover:text-primary'">
+      {{ 'app.routeFilterSplitTun' | t: undefined : ('' | i18nVersion) }} ({{ routeCounts.splittun }})
+    </button>
+  </div>
+</div>
+
 <div class="scrollable" [@fadeInList]="total">
   <ng-container *ngIf="runningProfiles.length > 0">
     <div class="scrollable-header">
-      <h4>Active</h4>
+      <h4>{{ 'app.active' | t: undefined : ('' | i18nVersion) }}</h4>
     </div>
     <ng-container
       *ngTemplateOutlet="profileList; context: {$implicit: runningProfiles}"
@@ -97,7 +148,7 @@
 
   <ng-container *ngIf="recentlyEdited.length > 0">
     <div class="scrollable-header">
-      <h4>Recently Edited</h4>
+      <h4>{{ 'app.recentlyEdited' | t: undefined : ('' | i18nVersion) }}</h4>
     </div>
     <ng-container
       *ngTemplateOutlet="profileList; context: {$implicit: recentlyEdited}"
@@ -106,7 +157,7 @@
 
   <ng-container *ngIf="profiles.length > 0">
     <div class="scrollable-header">
-      <h4>All</h4>
+      <h4>{{ 'app.all' | t: undefined : ('' | i18nVersion) }}</h4>
     </div>
     <ng-container
       *ngTemplateOutlet="profileList; context: {$implicit: profiles}"
@@ -134,6 +185,33 @@
           ></span>
         </span>
 
+        <div *ngIf="!selectMode" class="flex flex-row items-center gap-1 shrink-0 ml-2"
+          (click)="$event.stopPropagation(); $event.preventDefault()">
+          <span *ngIf="profile.effectiveSplitTun"
+            class="px-1.5 py-0.5 text-xxs rounded bg-yellow-500 bg-opacity-25 text-yellow-200 border border-yellow-400"
+            [sfng-tooltip]="'app.splitTunnel' | t: undefined : ('' | i18nVersion)">
+            ST
+          </span>
+          <div class="inline-flex overflow-hidden border border-gray-500 rounded bg-gray-200 text-xxs">
+            <button type="button" (click)="setAppVpnMode(profile, 'default', $event)"
+              [sfng-tooltip]="'app.routingDefault' | t: undefined : ('' | i18nVersion)"
+              class="px-1.5 py-0.5 transition-colors cursor-pointer"
+              [ngClass]="profile.spnOverride === 'default' ? (profile.effectiveVpn ? 'bg-blue text-white font-medium' : 'bg-gray-500 text-primary font-medium') : 'text-secondary hover:text-primary'">
+              {{ globalRouteByDefault ? 'Auto (Xray)' : 'Auto' }}
+            </button>
+            <button type="button" (click)="setAppVpnMode(profile, 'vpn', $event)"
+              class="px-1.5 py-0.5 transition-colors cursor-pointer border-l border-gray-500"
+              [ngClass]="profile.spnOverride === 'vpn' ? 'bg-blue text-white font-medium' : 'text-secondary hover:text-primary'">
+              Xray
+            </button>
+            <button type="button" (click)="setAppVpnMode(profile, 'direct', $event)"
+              class="px-1.5 py-0.5 transition-colors cursor-pointer border-l border-gray-500"
+              [ngClass]="profile.spnOverride === 'direct' ? 'bg-green-500 bg-opacity-40 text-white font-medium' : 'text-secondary hover:text-primary'">
+              {{ 'app.routingDirect' | t: undefined : ('' | i18nVersion) }}
+            </button>
+          </div>
+        </div>
+
         <input
           type="checkbox"
           *ngIf="selectMode"
@@ -143,13 +221,13 @@
 
         <span
           *ngIf="profile.hasConfigChanges"
-          sfng-tooltip="Settings Edited"
+          [sfng-tooltip]="'app.settingsEdited' | t: undefined : ('' | i18nVersion)"
           class="absolute top-1 right-1 w-2 h-2 rounded-full bg-blue"
         ></span>
       </div>
     </ng-container>
 
-    <ng-container *ngIf="loading">
+    <ng-container *ngIf="loading && profiles.length === 0">
       <div class="card-header">
         <fa-icon class="card-icon loading" icon="square"></fa-icon>
         <app-text-placeholder
@@ -187,8 +265,30 @@
 </div>
 
 <div
-  *ngIf="total === 0 && searchTerm !== ''"
-  class="flex justify-center items-center p-2 bg-gray-200 text-secondary"
+  *ngIf="loading && profiles.length === 0"
+  class="scrollable"
 >
-  No applications match your search term.
+  <div class="card-header">
+    <fa-icon class="card-icon loading" icon="square"></fa-icon>
+    <app-text-placeholder mode="input" width="small" class="card-title"></app-text-placeholder>
+  </div>
+  <div class="card-header">
+    <fa-icon class="card-icon loading" icon="square"></fa-icon>
+    <app-text-placeholder mode="input" width="7rem" class="card-title"></app-text-placeholder>
+  </div>
+</div>
+
+<div
+  *ngIf="!loading && total === 0"
+  class="flex flex-col justify-center items-center gap-2 p-4 bg-gray-200 rounded text-secondary"
+>
+  <span>{{ (searchTerm !== '' || routingFilter !== 'all' ? 'app.noMatch' : 'app.noProfiles') | t: undefined : ('' | i18nVersion) }}</span>
+  <button
+    *ngIf="routingFilter !== 'all'"
+    type="button"
+    (click)="setRoutingFilter('all')"
+    class="px-2.5 py-1 text-xxs rounded border border-gray-500 bg-gray-300 hover:bg-gray-400 text-primary cursor-pointer"
+  >
+    {{ 'app.routeFilterAll' | t: undefined : ('' | i18nVersion) }}
+  </button>
 </div>

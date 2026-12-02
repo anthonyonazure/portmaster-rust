@@ -1,0 +1,31 @@
+[package]
+name = "pm-updates"
+version = "0.1.0"
+edition.workspace = true
+description = "Update indexes, artifacts and their verification for the Portmaster core"
+license.workspace = true
+
+[dependencies]
+flate2.workspace = true
+hex.workspace = true
+pm-dsd = { path = "../pm-dsd" }
+pm-jess = { path = "../pm-jess" }
+pm-mgr = { path = "../pm-mgr" }
+pm-notifications = { path = "../pm-notifications" }
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2 = "0.10.9"
+thiserror.workspace = true
+tokio.workspace = true
+ureq = "3.5.2"
+tracing.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
+hex.workspace = true
+sha2.workspace = true
+
+[lints]
+workspace = true

@@ -1,6 +1,6 @@
 [package]
 name = "portmaster"
-version = "2.2.9"
+version = "2.2.18"
 description = "Portmaster UI"
 authors = ["Safing"]
 license = ""
@@ -38,7 +38,7 @@ rust-ini = "0.20.0"
 dataurl = "0.1.2"
 uuid = "1.6.1"
 lazy_static = "1.4.0"
-tokio = { version = "1.44.2", features = ["macros"] }
+tokio = { version = "1.44.2", features = ["macros", "net", "io-util"] }
 cached = "0.46.1"
 notify-rust = "4.10.0"
 assert_matches = "1.5.0"
@@ -49,7 +49,7 @@ http = "1.0.0"
 url = "2.5.0"
 thiserror = "1.0"
 log = "0.4.21"
-reqwest = { version = "0.12", features = ["cookies", "json"] }
+reqwest = { version = "0.12", default-features = false, features = ["cookies", "json", "rustls-tls"] }
 
 rfd = { version = "*", default-features = false, features = [ "tokio", "gtk3", "common-controls-v6" ] }
 open = "5.1.3"

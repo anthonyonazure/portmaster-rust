@@ -35,17 +35,19 @@ use log::{debug, error, info};
 use portmaster::PortmasterExt;
 use tauri_plugin_log::RotationStrategy;
 use traymenu::setup_tray_menu;
-use window::{close_splash_window, create_main_window, hide_splash_window, create_debounced_window_state_saver};
+use window::{close_splash_window, hide_splash_window, create_debounced_window_state_saver};
 use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+
 
 #[macro_use]
 extern crate lazy_static;
 
 const FALLBACK_TO_OLD_UI_EXIT_CODE: i32 = 77;
 
+
 // Window state configuration: save all properties except visibility to avoid 
 // interference with the "--background" command line argument
-const WINDOW_STATE_FLAGS_TO_SAVE: StateFlags = StateFlags::from_bits_truncate(
+pub(crate) const WINDOW_STATE_FLAGS_TO_SAVE: StateFlags = StateFlags::from_bits_truncate(
     StateFlags::all().bits() & !StateFlags::VISIBLE.bits()
 );
 // Default timeout for debounced window state saving
@@ -95,24 +97,43 @@ impl portmaster::Handler for WsHandler {
         // The order is important. If all current windows are destroyed tauri will exit.
         // First create the main ui window then destroy the splash screen.
 
-        // Hide splash screen. Will be closed after main window is created.
+        // Hide and close splash screen first; never spawn a hidden 400+ MB WebKit
+        // main window in background mode or when Qt native UI is active.
         if let Err(err) = hide_splash_window(&self.handle) {
             error!("failed to close splash window: {}", err);
         }
-
-        // create the main window now. It's not automatically visible by default.
-        // Rather, the angular application will show the window itself when it finished
-        // bootstrapping.
-        if let Err(err) = create_main_window(&self.handle) {
-            error!("failed to create main window: {}", err);
-        } else {
-            debug!("created main window")
-        }
-
-        // Now it is safe to destroy the splash window.
         if let Err(err) = close_splash_window(&self.handle) {
             error!("failed to close splash window: {}", err);
         }
+
+        let handle_ui = self.handle.clone();
+        let cli_ui = cli.clone();
+        let background = self.background;
+        tauri::async_runtime::spawn(async move {
+            let mut flavor = "qt".to_string();
+            if let Ok(mut rx) = cli_ui.request(portapi::types::Request::Get("config:core/uiFlavor".to_string())).await {
+                if let Some(portapi::types::Response::Ok(_, payload)) = rx.recv().await {
+                    if let Ok(v) = payload.parse::<serde_json::Value>() {
+                        flavor = v.get("Value").and_then(|x| x.as_str())
+                            .or_else(|| v.get("DefaultValue").and_then(|x| x.as_str()))
+                            .unwrap_or("qt")
+                            .to_string();
+                    }
+                }
+            }
+            traymenu::ACTIVE_UI_IS_QT.store(flavor == "qt", std::sync::atomic::Ordering::Release);
+            if flavor == "qt" && traymenu::find_qt_binary().is_some() {
+                if let Some(win) = handle_ui.get_webview_window("main") {
+                    let _ = win.destroy();
+                }
+                portapi::client::release_api_port_lease();
+                if !background {
+                    let _ = traymenu::spawn_qt_gui_no_tray();
+                }
+            } else if !background {
+                traymenu::open_active_ui_flavor(&handle_ui);
+            }
+        });
 
         // Cancel the previous tray handler task if it exists
         let portmaster = self.handle.portmaster();
@@ -138,8 +159,13 @@ impl portmaster::Handler for WsHandler {
         // Once we had a successful connection the splash-screen will not be shown anymore
         // since there's already a main window with the angular application.
         if !self.background && self.is_first_connect {
+            self.is_first_connect = false;
+            if traymenu::ACTIVE_UI_IS_QT.load(std::sync::atomic::Ordering::Acquire)
+                && traymenu::spawn_qt_gui_no_tray()
+            {
+                return;
+            }
             let _ = window::create_splash_window(&self.handle.clone());
-            self.is_first_connect = false
         }
     }
 }
@@ -250,6 +276,8 @@ fn main() {
             portmaster::commands::set_state,
             portmaster::commands::should_show,
             portmaster::commands::should_handle_prompts,
+            portmaster::commands::exit_ui,
+            portmaster::commands::shutdown_app,
             commands::tauri_http::send_tauri_http_request,
             commands::open_dir::open_dir,
         ])
@@ -271,7 +299,7 @@ fn main() {
             // or the splash-screen.
             let handle = app.handle().clone();
             app.listen_any("single-instance", move |_event| {
-                let _ = window::open_window(&handle);
+                traymenu::open_active_ui_flavor(&handle);
             });
 
             // Handle cli flags:
@@ -316,36 +344,47 @@ fn main() {
                     return;
                 }
 
-                // Do not let the user close the window, instead send an event to the main
-                // window so we can show the "will not stop portmaster" dialog and let the window
-                // close itself using
-                //
-                //    window.__TAURI__.window.getCurrent().close()
-                //
-                // Note: the above javascript does NOT trigger the CloseRequested event so
-                // there's no need to handle that case here.
+                // Close hides/unloads the webview into the tray, not exits the
+                // UI process: destroy the window and let `ExitRequested`
+                // (code=None) keep the tray alive.
                 if let WindowEvent::CloseRequested { api, .. } = event {
                     debug!(
-                        "window (label={}) close request received, forwarding to user-interface.",
+                        "window (label={}) close request received",
                         label
                     );
 
-                    // Manually save the window state on close attempt. 
-                    // This ensures the state is saved since we prevent the close event.
+                    // Manually save the window state on close attempt.
                     let _ = handle.save_window_state(WINDOW_STATE_FLAGS_TO_SAVE);
+
+                    // If backend is not reachable (disconnected or shut down), exit the UI process completely
+                    if !handle.portmaster().is_reachable() {
+                        log::info!("[tauri] backend is not reachable on close request; exiting UI process");
+                        handle.exit(0);
+                        std::thread::spawn(|| {
+                            std::thread::sleep(std::time::Duration::from_millis(300));
+                            std::process::exit(0);
+                        });
+                        return;
+                    }
 
                     api.prevent_close();
                     if let Some(window) = handle.get_webview_window(label.as_str()) {
-                        let result = window.emit("exit-requested", "");
-                        if let Err(err) = result {
-                            error!("failed to emit event: {}", err);
-                        }
+                        // Save window state and destroy window on close to completely unload WebKit/WebView and free RAM.
+                        let _ = handle.save_window_state(WINDOW_STATE_FLAGS_TO_SAVE);
+                        let _ = window.destroy();
+                        portapi::client::release_api_port_lease();
                     } else {
                         error!("window was None");
                     }
                 }
             }
-            RunEvent::ExitRequested { .. } => {
+            RunEvent::ExitRequested { api, code, .. } => {
+                // `app.exit(code)` is explicit and must proceed; destroying the
+                // last window reports no exit code and must leave the tray alive.
+                if code.is_none() {
+                    api.prevent_exit();
+                    return;
+                }
                 debug!("Application exit requested, shutting down websocket");
                 portmaster::websocket::shutdown_websocket();
             }

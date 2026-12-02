@@ -1,5 +1,5 @@
 <div class="flex flex-col items-start">
-  <caption *ngIf="!notification.isBroadcast">Notification</caption>
+  <caption *ngIf="!notification.isBroadcast">{{ 'notification.singular' | t: undefined : ('' | i18nVersion) }}</caption>
 
   <caption *ngIf="notification.isBroadcast" sfngTipUpAnchor class="flex flex-row gap-2 items-center">
     Broadcast Notification
@@ -13,9 +13,9 @@
       clip-rule="evenodd" />
   </svg>
 
-  <h1>{{notification.Title}}</h1>
+  <h1>{{ notification.EventID | localizedValue:'notificationTitle':notification.Title: ('' | i18nVersion) }}</h1>
 
-  <markdown emoji [data]="notification.Message" class="message"></markdown>
+  <markdown emoji [data]="notification.EventID | localizedValue:'notificationMessage':notification.Message: ('' | i18nVersion)" class="message"></markdown>
 
   <div class="buttons">
     <button *ngFor="let action of notification!.AvailableActions"

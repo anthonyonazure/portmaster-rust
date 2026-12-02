@@ -13,9 +13,9 @@
 
   <div class="flex flex-col flex-grow">
     <div class="flex flex-row items-center justify-start space-x-2 w-fit" *ngIf="showHeader">
-      <h3 [innerHTML]="setting?.Name | safe:'html'" class="mb-0 name"></h3>
-      <sfng-tipup *ngIf="setting?.Description" [key]="setting!.Key" [text]="setting?.Description"
-        [buttons]="sfngTipUpButtons" [title]="setting?.Name"></sfng-tipup>
+      <h3 [innerHTML]="settingTitle | safe:'html'" class="mb-0 name"></h3>
+      <sfng-tipup *ngIf="setting?.Description" [key]="setting!.Key" [text]="settingDescription"
+        [buttons]="sfngTipUpButtons" [title]="settingTitle"></sfng-tipup>
 
       <span *ngIf="changeAccepted || restartPending || (changeAccepted && uiReloadRequired)" (click)="restartNow()"
         class="px-1.5 py-0.5 border  rounded inline-flex justify-evenly items-center text-xxs mb-0.5" [ngClass]="{
@@ -29,7 +29,7 @@
             clip-rule="evenodd" />
         </svg>
 
-        Saved {{ _setting?.RequiresRestart ? ' - Restart required' : (uiReloadRequired ? ' - Reload required' : '') }}
+        {{ 'cfg.saved' | t: undefined : ('' | i18nVersion) }}{{ _setting?.RequiresRestart ? ('cfg.restartRequired' | t: undefined : ('' | i18nVersion)) : (uiReloadRequired ? ('cfg.reloadRequired' | t: undefined : ('' | i18nVersion)) : '') }}
       </span>
 
       <span *ngIf="rejected" (click)="abortChange()"
@@ -61,16 +61,16 @@
         *appExpertiseLevel="'developer'">{{setting?.Key}}</span>
 
       <span class="inline-block px-1.5 py-0.5 text-gray-100 bg-yellow-300 rounded text-xxs"
-        *ngIf="setting?.ReleaseLevel === releaseLevel.Beta">Beta</span>
+        *ngIf="setting?.ReleaseLevel === releaseLevel.Beta">{{ 'cfg.badge.beta' | t: undefined : ('' | i18nVersion) }}</span>
 
       <span class="inline-block px-1.5 py-0.5 text-white bg-red-300 rounded text-xxs"
-        *ngIf="setting?.ReleaseLevel === releaseLevel.Experimental">Experimental</span>
+        *ngIf="setting?.ReleaseLevel === releaseLevel.Experimental">{{ 'cfg.badge.experimental' | t: undefined : ('' | i18nVersion) }}</span>
 
       <span class="inline-block px-1.5 py-0.5 bg-gray-400 rounded text-xxs text-secondary"
-        *ngIf="setting?.ExpertiseLevel === expertise.expert">Advanced</span>
+        *ngIf="setting?.ExpertiseLevel === expertise.expert">{{ 'cfg.badge.advanced' | t: undefined : ('' | i18nVersion) }}</span>
 
       <span class="inline-block px-1.5 py-0.5 text-gray-100 bg-yellow-300 rounded text-xxs"
-        *ngIf="setting?.ExpertiseLevel === expertise.developer">Developer</span>
+        *ngIf="setting?.ExpertiseLevel === expertise.developer">{{ 'cfg.badge.developer' | t: undefined : ('' | i18nVersion) }}</span>
 
     </span>
   </div>
@@ -84,12 +84,22 @@
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
           d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" />
       </svg>
-      <span class="ml-1 text-xs">Quick Settings</span>
+      <span class="ml-1 text-xs">{{ 'cfg.badge.quickSettings' | t: undefined : ('' | i18nVersion) }}</span>
     </app-menu-trigger>
 
     <app-menu #quickSettingsMenu>
+      <div
+        *ngIf="showAppendQuickSettingOption"
+        (click)="$event.stopPropagation()"
+        class="px-3 py-1.5 border-b border-gray-500 text-xxs bg-gray-300"
+      >
+        <label class="inline-flex items-center gap-1.5 cursor-pointer text-primary">
+          <input type="checkbox" [(ngModel)]="appendQuickSettings" />
+          <span>{{ 'cfg.appendQuickSetting' | t: undefined : ('' | i18nVersion) }}</span>
+        </label>
+      </div>
       <app-menu-item *ngFor="let quick of quickSettings" (click)="applyQuickSetting(quick)">
-        {{quick.Name}}
+        {{ quickSettingName(quick) }}
       </app-menu-item>
     </app-menu>
   </div>
@@ -99,12 +109,26 @@
 
     <!-- Rule lists -->
     <ng-container *ngSwitchCase="optionHint.EndpointList">
-      <app-rule-list class="w-full mt-4" [readonly]="disabled" [ngModel]="_currentValue"
-        (ngModelChange)="updateValue($event, true)" [symbolMap]="symbolMap"></app-rule-list>
+      <div *ngIf="ruleHelperKey && !disabled" class="mt-3 p-2.5 rounded border border-gray-500 bg-gray-300 bg-opacity-40 text-xxs text-secondary flex flex-col gap-2">
+        <div>{{ ruleHelperKey | t: undefined : ('' | i18nVersion) }}</div>
+        <div *ngIf="(quickSettings || []).length > 0" class="flex flex-row flex-wrap items-center gap-1.5">
+          <span class="text-tertiary mr-1">{{ 'cfg.quickPresetsLabel' | t: undefined : ('' | i18nVersion) }}</span>
+          <button
+            *ngFor="let quick of quickSettings"
+            type="button"
+            (click)="applyQuickSetting(quick)"
+            class="px-2 py-0.5 rounded border border-gray-500 bg-gray-200 hover:bg-gray-400 text-primary cursor-pointer transition-colors"
+          >
+            + {{ quickSettingName(quick) }}
+          </button>
+        </div>
+      </div>
+      <app-rule-list class="w-full mt-3" [readonly]="disabled" [ngModel]="_currentValue"
+        (ngModelChange)="updateValue($event, true)" [symbolMap]="symbolMap" [placeholder]="rulePlaceholder"></app-rule-list>
 
       <div class="stacked-values" *ngIf="showStackable">
-        <h4>This setting stacks on top of the following <a class="underline text-tertiary hover:text-primary"
-            routerLink="/settings" [queryParams]="{setting: setting?.Key}">global setting</a>:</h4>
+        <h4>{{ 'cfg.stacksOnTop' | t: undefined : ('' | i18nVersion) }} <a class="underline text-tertiary hover:text-primary"
+            routerLink="/settings" [queryParams]="{setting: setting?.Key}">{{ 'cfg.globalSetting' | t: undefined : ('' | i18nVersion) }}</a>:</h4>
         <app-rule-list class="w-full mt-4" [readonly]="true" [symbolMap]="symbolMap" [ngModel]="setting?.GlobalDefault">
         </app-rule-list>
       </div>
@@ -123,8 +147,8 @@
         [readonly]="disabled"></app-ordered-list>
 
       <div class="stacked-values" *ngIf="showStackable">
-        <h4>This setting stacks on top of the following <a class="underline text-tertiary hover:text-primary"
-            routerLink="/settings" [queryParams]="{setting: setting?.Key}">global setting</a>:</h4>
+        <h4>{{ 'cfg.stacksOnTop' | t: undefined : ('' | i18nVersion) }} <a class="underline text-tertiary hover:text-primary"
+            routerLink="/settings" [queryParams]="{setting: setting?.Key}">{{ 'cfg.globalSetting' | t: undefined : ('' | i18nVersion) }}</a>:</h4>
         <app-ordered-list class="w-full mt-4" [ngModel]="setting?.GlobalDefault" [readonly]="true"></app-ordered-list>
       </div>
     </ng-container>
@@ -138,8 +162,8 @@
         </app-ordered-list>
 
         <div class="stacked-values" *ngIf="showStackable">
-          <h4>This setting stacks on top of the following <a class="underline text-tertiary hover:text-primary"
-              routerLink="/settings" [queryParams]="{setting: setting?.Key}">global setting</a>:</h4>
+          <h4>{{ 'cfg.stacksOnTop' | t: undefined : ('' | i18nVersion) }} <a class="underline text-tertiary hover:text-primary"
+              routerLink="/settings" [queryParams]="{setting: setting?.Key}">{{ 'cfg.globalSetting' | t: undefined : ('' | i18nVersion) }}</a>:</h4>
           <app-ordered-list class="w-full mt-4" fixedOrder="true" [ngModel]="setting?.GlobalDefault" [readonly]="true">
           </app-ordered-list>
         </div>
@@ -178,11 +202,11 @@
 
   <ng-template #lockTooltip>
     <ng-template [ngIf]="isLocked" [ngIfElse]="unlockedTooltip">
-      Inherited from <a [routerLink]="['/settings']" [queryParams]="{setting: setting?.Key}"
-        class="cursor-pointer hover:underline">Global Settings</a>
+      {{ 'cfg.inheritedFrom' | t: undefined : ('' | i18nVersion) }} <a [routerLink]="['/settings']" [queryParams]="{setting: setting?.Key}"
+        class="cursor-pointer hover:underline">{{ 'cfg.globalSettings' | t: undefined : ('' | i18nVersion) }}</a>
     </ng-template>
     <ng-template #unlockedTooltip>
-      App specific configuration
+      {{ 'cfg.appSpecific' | t: undefined : ('' | i18nVersion) }}
     </ng-template>
   </ng-template>
 </div>

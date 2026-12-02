@@ -1,4 +1,4 @@
-import { IntegrationService } from './../../integration/integration';
+import { TauriIntegrationService } from 'src/app/integration/taur-app';
 import { Injectable, inject } from '@angular/core';
 import { PortapiService } from '@safing/portmaster-api';
 import { SfngDialogService } from '@safing/ui';
@@ -121,6 +121,10 @@ export class ExitService {
     })
   }
 
+  setShutdownOverlay() {
+    this._showOverlay.next(MessageShutdown);
+  }
+
   shutdownPortmaster() {
     this.dialog.confirm({
       canCancel: true,
@@ -136,11 +140,17 @@ export class ExitService {
       ]
     })
       .onAction('shutdown', () => {
+        this._showOverlay.next(MessageShutdown);
+        if (this.integration instanceof TauriIntegrationService) {
+          (this.integration as TauriIntegrationService).shutdownApp();
+          return;
+        }
         this.portapi.shutdownPortmaster()
           .subscribe(this.uai.httpObserver(
             'Shutting Down ...',
             'Failed to Shut Down',
-          ))
+          ));
+        setTimeout(() => this.integration.exitApp(), 1500);
       })
   }
 }

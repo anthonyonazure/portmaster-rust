@@ -1,35 +1,59 @@
-<div
+<div *ngIf="splitTunModuleEnabled !== false || mode !== 'default'; else splitTunMuted"
   class="relative flex flex-wrap items-center justify-center w-full h-full gap-2 px-3 py-2 bg-gray-300 border border-gray-300 rounded shadow"
   snfgTooltipPosition="right"
-  [sfng-tooltip]="(interferingSettings.length > 0 || spnEnabled) ? tooltipTemplate : null">
+  [sfng-tooltip]="(interferingSettings.length > 0 || spnEnabled) ? tooltipTemplate : ('app.enableSplitTun' | t: undefined : ('' | i18nVersion))">
   <span class="text-primary" [class.cursor-pointer]="interferingSettings.length > 0 || spnEnabled">
-    Split Tunnel
+    {{ 'app.splitTunnel' | t: undefined : ('' | i18nVersion) }}
   </span>
 
-  <sfng-toggle *ngIf="splitTunModuleEnabled === true"
-    [ngModel]="currentValue" (ngModelChange)="updateUseSplitTun($event)">
-  </sfng-toggle>
+  <div *ngIf="splitTunModuleEnabled === true || mode !== 'default'"
+    class="inline-flex overflow-hidden border border-gray-500 rounded bg-gray-200 text-xxs">
+    <button type="button" (click)="setMode('default')"
+      class="px-2 py-0.5 transition-colors cursor-pointer"
+      [ngClass]="mode === 'default' ? 'bg-blue text-white font-medium' : 'text-secondary hover:text-primary'">
+      {{ 'app.routingDefault' | t: undefined : ('' | i18nVersion) }} ({{ (defaultValue ? 'app.splitTunOn' : 'app.splitTunOff') | t: undefined : ('' | i18nVersion) }})
+    </button>
+    <button type="button" (click)="setMode('on')"
+      class="px-2 py-0.5 transition-colors cursor-pointer border-l border-gray-500"
+      [ngClass]="mode === 'on' ? 'bg-blue text-white font-medium' : 'text-secondary hover:text-primary'">
+      {{ 'app.splitTunOn' | t: undefined : ('' | i18nVersion) }}
+    </button>
+    <button type="button" (click)="setMode('off')"
+      class="px-2 py-0.5 transition-colors cursor-pointer border-l border-gray-500"
+      [ngClass]="mode === 'off' ? 'bg-gray-500 text-primary font-medium' : 'text-secondary hover:text-primary'">
+      {{ 'app.splitTunOff' | t: undefined : ('' | i18nVersion) }}
+    </button>
+  </div>
 
-  <span *ngIf="splitTunModuleEnabled === false"
+  <span *ngIf="splitTunModuleEnabled === false && mode !== 'default'"
     routerLink="/settings" [queryParams]="{setting: 'splittun/enable'}" class="cursor-pointer text-tertiary hover:underline"
-    sfng-tooltip="Enable Split Tunneling to use.">
-      Disabled
+    [sfng-tooltip]="'app.enableSplitTun' | t: undefined : ('' | i18nVersion)">
+      ({{ 'common.disabled' | t: undefined : ('' | i18nVersion) }})
   </span>
 
-  <ng-template *ngIf="splitTunModuleEnabled === null">
+  <span *ngIf="splitTunModuleEnabled === null">
     <fa-icon icon="spinner" [spin]="true"></fa-icon>
-  </ng-template>
+  </span>
 
   <span class="absolute right-0 block w-2 h-2 bg-yellow-300 border border-gray-100 rounded opacity-75"
     [style.background-color]="spnFullOverride ? '#ef4444' : null"
     style="top: 2px; transform: translateX(-2px)" *ngIf="interferingSettings.length > 0 || spnEnabled"></span>
 </div>
 
+<ng-template #splitTunMuted>
+  <a routerLink="/settings" [queryParams]="{setting: 'splittun/enable'}"
+    class="flex items-center justify-center w-full h-full gap-1.5 px-2.5 py-2 border border-gray-400 border-dashed rounded text-tertiary hover:text-secondary hover:border-gray-300 cursor-pointer"
+    snfgTooltipPosition="right"
+    [sfng-tooltip]="'app.enableSplitTun' | t: undefined : ('' | i18nVersion)">
+    <span>{{ 'app.splitTunInactive' | t: undefined : ('' | i18nVersion) }}</span>
+  </a>
+</ng-template>
+
 <ng-template #tooltipTemplate>
-  Settings that may interfere with Split Tunnel:
+  {{ 'app.splitInterfering' | t: undefined : ('' | i18nVersion) }}
   <ul class="pl-4 list-disc">
-    <li *ngIf="spnEnabled && spnFullOverride">SPN is routing all traffic, fully bypassing Split Tunnel</li>
-    <li *ngIf="spnEnabled && !spnFullOverride">SPN is routing non-excluded connections, partially bypassing Split Tunnel</li>
+    <li *ngIf="spnEnabled && spnFullOverride">{{ 'app.spnFullOverride' | t: undefined : ('' | i18nVersion) }}</li>
+    <li *ngIf="spnEnabled && !spnFullOverride">{{ 'app.spnPartialOverride' | t: undefined : ('' | i18nVersion) }}</li>
     <ng-container *ngFor="let setting of interferingSettings">
       <li class="cursor-pointer hover:underline" [routerLink]="[]"
         [queryParams]="{setting: setting.Key, tab: 'settings'}">
