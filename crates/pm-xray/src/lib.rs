@@ -68,7 +68,7 @@ fn xray_binary_options() -> Vec<pm_config::PossibleValue> {
     {
         vec![
             pm_config::PossibleValue {
-                name: "Auto-detect (%ProgramFiles%\\Portmaster, %ProgramData%\\Portmaster\\xray, PATH)".to_string(),
+                name: "Auto-detect (%ProgramFiles%\\Portmaster, %ProgramFiles%\\Xray, %ProgramFiles%\\v2rayN)".to_string(),
                 description: "Автоматический поиск бинарника xray-rust.exe / xray.exe в каталоге Portmaster, стандартных путях Windows и PATH".to_string(),
                 value: Value::String(String::new()),
             },
@@ -86,11 +86,6 @@ fn xray_binary_options() -> Vec<pm_config::PossibleValue> {
                 name: "System binary (%ProgramFiles%\\Xray\\xray.exe)".to_string(),
                 description: "Бинарник xray.exe в Program Files".to_string(),
                 value: Value::String(r"C:\Program Files\Xray\xray.exe".to_string()),
-            },
-            pm_config::PossibleValue {
-                name: "xray.exe (PATH)".to_string(),
-                description: "Стандартный бинарник xray.exe из системного PATH".to_string(),
-                value: Value::String("xray.exe".to_string()),
             },
         ]
     }
@@ -268,6 +263,7 @@ pub fn register_options(config: &Config) -> pm_config::Result<()> {
     Ok(())
 }
 
+#[cfg_attr(windows, allow(dead_code))]
 fn exists_in_path(name: &str) -> bool {
     std::env::var_os("PATH")
         .map(|paths| {
@@ -296,7 +292,7 @@ fn exists_in_path(name: &str) -> bool {
 /// must be owned by root (or by the core's own user) and must not be writable
 /// by group or others. Other platforms are not checked here.
 #[cfg(target_os = "linux")]
-pub fn binary_location_is_trusted(path: &Path) -> bool {
+pub fn binary_location_is_trusted(path: &Path, _bin_dir: &Path) -> bool {
     use std::os::unix::fs::MetadataExt;
 
     // Owner of /proc/self is the effective UID of this process.
@@ -313,11 +309,86 @@ pub fn binary_location_is_trusted(path: &Path) -> bool {
     safe(&real) && parent_ok
 }
 
-/// Security check for a configured Xray binary path; not implemented on this
-/// platform, so every existing file is accepted (previous behaviour).
-#[cfg(not(target_os = "linux"))]
-pub fn binary_location_is_trusted(_path: &Path) -> bool {
+/// Security check for an Xray binary path (Windows).
+///
+/// The core runs as SYSTEM and starts this program, so it must live in a
+/// directory only administrators can write: the Portmaster binary directory or
+/// Program Files. The data directory (`%ProgramData%\Portmaster`), user
+/// profiles, temp directories and network paths are refused.
+#[cfg(windows)]
+pub fn binary_location_is_trusted(path: &Path, bin_dir: &Path) -> bool {
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    let mut roots = vec![bin_dir.to_path_buf()];
+    for var in ["ProgramFiles", "ProgramW6432", "ProgramFiles(x86)"] {
+        if let Some(value) = std::env::var_os(var) {
+            roots.push(PathBuf::from(value));
+        }
+    }
+    let roots: Vec<String> = roots
+        .iter()
+        .filter_map(|root| std::fs::canonicalize(root).ok())
+        .map(|root| root.to_string_lossy().into_owned())
+        .collect();
+    windows_path_within_roots(&real.to_string_lossy(), &roots)
+}
+
+/// Security check for an Xray binary path; not implemented on this platform,
+/// so every existing file is accepted.
+#[cfg(not(any(target_os = "linux", windows)))]
+pub fn binary_location_is_trusted(_path: &Path, _bin_dir: &Path) -> bool {
     true
+}
+
+/// Normalizes a Windows path for prefix comparison: strips the `\\?\`
+/// verbatim prefix that `canonicalize` adds, turns `/` into `\`, lowercases
+/// ASCII and drops trailing separators. Returns `None` for anything that is not
+/// a plain drive-absolute path: UNC and device paths, relative paths, `.` or
+/// `..` components, and alternate data streams (`:` after the drive letter).
+pub fn normalize_windows_path(path: &str) -> Option<String> {
+    let mut text = path.replace('/', "\\");
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        if rest.len() >= 4 && rest[..4].eq_ignore_ascii_case("UNC\\") {
+            return None;
+        }
+        text = rest.to_string();
+    } else if text.starts_with(r"\\") {
+        return None;
+    }
+    let bytes = text.as_bytes();
+    if bytes.len() < 3 || !bytes[0].is_ascii_alphabetic() || bytes[1] != b':' || bytes[2] != b'\\' {
+        return None;
+    }
+    if text[2..].contains(':') {
+        return None;
+    }
+    let lower = text.to_ascii_lowercase();
+    let trimmed = lower.trim_end_matches('\\');
+    if trimmed
+        .split('\\')
+        .skip(1)
+        .any(|part| part.is_empty() || part == "." || part == "..")
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+/// Whether `candidate` lies strictly inside one of `roots`, compared as
+/// normalized Windows paths (component boundary, case-insensitive ASCII).
+pub fn windows_path_within_roots(candidate: &str, roots: &[String]) -> bool {
+    let Some(candidate) = normalize_windows_path(candidate) else {
+        return false;
+    };
+    roots
+        .iter()
+        .filter_map(|root| normalize_windows_path(root))
+        .any(|root| {
+            candidate.len() > root.len()
+                && candidate.starts_with(&root)
+                && candidate.as_bytes()[root.len()] == b'\\'
+        })
 }
 
 /// Resolves the Xray binary path: explicit config, then standard locations, then PATH.
@@ -327,10 +398,10 @@ pub fn xray_binary_path(configured: &str, data_dir: &Path, bin_dir: &Path) -> Op
     if !configured.is_empty() {
         let path = Path::new(configured);
         if path.is_file() {
-            if !binary_location_is_trusted(path) {
+            if !binary_location_is_trusted(path, bin_dir) {
                 tracing::warn!(
                     path = %configured,
-                    "xray: refusing configured binary: it (or its directory) is not owned by root/the core user or is writable by others"
+                    "xray: refusing configured binary in a location ordinary users can write (Linux: not root-owned or writable by others; Windows: outside the Portmaster binary directory and Program Files)"
                 );
                 return None;
             }
@@ -342,6 +413,10 @@ pub fn xray_binary_path(configured: &str, data_dir: &Path, bin_dir: &Path) -> Op
                 let with_exe = format!("{configured}.exe");
                 let path_exe = Path::new(&with_exe);
                 if path_exe.is_file() {
+                    if !binary_location_is_trusted(path_exe, bin_dir) {
+                        tracing::warn!(path = %with_exe, "xray: refusing configured binary outside trusted directories");
+                        return None;
+                    }
                     return Some(with_exe);
                 }
             }
@@ -349,25 +424,29 @@ pub fn xray_binary_path(configured: &str, data_dir: &Path, bin_dir: &Path) -> Op
         if path.is_absolute() || configured.contains('/') || configured.contains('\\') {
             return None;
         }
-        if exists_in_path(configured) {
-            return Some(configured.to_string());
-        }
+        // Security (Windows): no PATH lookups for a bare name. PATH can contain
+        // directories ordinary users can write, and the SYSTEM service would
+        // start whatever it finds there.
         #[cfg(windows)]
         {
-            if !configured.to_lowercase().ends_with(".exe") {
-                let with_exe = format!("{configured}.exe");
-                if exists_in_path(&with_exe) {
-                    return Some(with_exe);
-                }
-            }
+            tracing::warn!(name = %configured, "xray: bare binary names are not resolved via PATH on Windows; configure a full path in the Portmaster binary directory or Program Files");
+            return None;
         }
-        return None;
+        #[cfg(not(windows))]
+        {
+            if exists_in_path(configured) {
+                return Some(configured.to_string());
+            }
+            return None;
+        }
     }
 
     #[cfg(windows)]
     {
-        // 1. bin_dir (xray-rust.exe, xray.exe, xray-rust, xray)
+        // 1. bin_dir and bin_dir\xray (where "Download Xray" installs it)
         let candidates_bin = [
+            bin_dir.join("xray").join(format!("{XRAY_BINARY_NAME}.exe")),
+            bin_dir.join("xray").join("xray.exe"),
             bin_dir.join(format!("{XRAY_BINARY_NAME}.exe")),
             bin_dir.join("xray.exe"),
             bin_dir.join(XRAY_BINARY_NAME),
@@ -379,21 +458,12 @@ pub fn xray_binary_path(configured: &str, data_dir: &Path, bin_dir: &Path) -> Op
             }
         }
 
-        // 2. data_dir/xray (xray-rust.exe, xray.exe, xray-rust, xray)
-        let xray_dir = data_dir.join("xray");
-        let candidates_data = [
-            xray_dir.join(format!("{XRAY_BINARY_NAME}.exe")),
-            xray_dir.join("xray.exe"),
-            xray_dir.join(XRAY_BINARY_NAME),
-            xray_dir.join("xray"),
-        ];
-        for c in &candidates_data {
-            if c.is_file() {
-                return Some(c.to_string_lossy().into_owned());
-            }
-        }
+        // Security: the data directory (%ProgramData%\Portmaster) is not
+        // searched on Windows. Ordinary users can create files there unless its
+        // permissions are locked down, and the SYSTEM service would run them.
+        let _ = data_dir;
 
-        // 3. %ProgramFiles%\Portmaster\xray-rust.exe and xray.exe
+        // 2. %ProgramFiles%\Portmaster\xray-rust.exe and xray.exe
         //    %ProgramFiles%\v2rayN\bin\xray\xray.exe
         //    %ProgramFiles%\Xray\xray.exe
         let mut program_files_dirs = Vec::new();
@@ -430,41 +500,7 @@ pub fn xray_binary_path(configured: &str, data_dir: &Path, bin_dir: &Path) -> Op
             }
         }
 
-        // 4. %ProgramData%\Portmaster\xray\xray-rust.exe and xray.exe
-        let mut program_data_dirs = Vec::new();
-        if let Some(pd) = std::env::var_os("ProgramData") {
-            program_data_dirs.push(PathBuf::from(pd));
-        }
-        if program_data_dirs.is_empty() {
-            program_data_dirs.push(PathBuf::from(r"C:\ProgramData"));
-        }
-
-        for pd in &program_data_dirs {
-            let candidates = [
-                pd.join("Portmaster").join("xray").join(format!("{XRAY_BINARY_NAME}.exe")),
-                pd.join("Portmaster").join("xray").join("xray.exe"),
-                pd.join("Portmaster").join(format!("{XRAY_BINARY_NAME}.exe")),
-                pd.join("Portmaster").join("xray.exe"),
-            ];
-            for c in &candidates {
-                if c.is_file() {
-                    return Some(c.to_string_lossy().into_owned());
-                }
-            }
-        }
-
-        // 5. PATH check with .exe
-        let exe_names = [
-            format!("{XRAY_BINARY_NAME}.exe"),
-            "xray.exe".to_string(),
-            XRAY_BINARY_NAME.to_string(),
-            "xray".to_string(),
-        ];
-        for name in &exe_names {
-            if exists_in_path(name) {
-                return Some(name.clone());
-            }
-        }
+        // Security: no %ProgramData% or PATH candidates on Windows (see above).
     }
 
     #[cfg(not(windows))]
@@ -508,6 +544,19 @@ pub fn xray_binary_path(configured: &str, data_dir: &Path, bin_dir: &Path) -> Op
     }
 
     None
+}
+
+/// Directory the "Download Xray" action installs the executable into.
+///
+/// Windows: `<bin-dir>\xray`, because the SYSTEM service must only run
+/// programs from directories ordinary users cannot write. Elsewhere:
+/// `<data-dir>/xray` (root-owned on Linux).
+pub fn xray_binary_install_dir(data_dir: &Path, bin_dir: &Path) -> PathBuf {
+    if cfg!(windows) {
+        bin_dir.join("xray")
+    } else {
+        data_dir.join("xray")
+    }
 }
 
 /// Resolves the binary path: explicit config, then standard locations, then PATH.
@@ -767,7 +816,8 @@ impl Xray {
             Error::Process(format!("'{inner_binary_name}' binary not found inside {asset_name}"))
         })?;
 
-        // Determine destination: consolidate everything into data_dir/xray
+        // Geodata (data files) go to data_dir/xray, next to the generated
+        // configs, where Xray looks for assets.
         let xray_dir = self.data_dir.join("xray");
         std::fs::create_dir_all(&xray_dir)
             .map_err(|e| Error::Process(format!("failed to create dir {}: {e}", xray_dir.display())))?;
@@ -777,7 +827,12 @@ impl Xray {
             std::fs::set_permissions(&xray_dir, std::fs::Permissions::from_mode(0o700))
                 .map_err(|e| Error::Process(format!("failed to secure xray dir: {e}")))?;
         }
-        let final_path = xray_dir.join(target_binary_name);
+        // Security: the executable goes where only administrators can write.
+        // On Windows that is the binary directory, never the data directory.
+        let binary_dir = xray_binary_install_dir(&self.data_dir, &self.bin_dir);
+        std::fs::create_dir_all(&binary_dir)
+            .map_err(|e| Error::Process(format!("failed to create dir {}: {e}", binary_dir.display())))?;
+        let final_path = binary_dir.join(target_binary_name);
         std::fs::write(&final_path, &binary_data)
             .map_err(|e| Error::Process(format!("failed to write binary {}: {e}", final_path.display())))?;
 
@@ -1600,6 +1655,75 @@ fn extract_dat_categories(path: &Path, limit: usize) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Windows path normalization used by the SYSTEM-service trust check.
+    #[test]
+    fn normalizes_windows_paths() {
+        assert_eq!(
+            normalize_windows_path(r"C:\Program Files\Portmaster\xray.exe").as_deref(),
+            Some(r"c:\program files\portmaster\xray.exe")
+        );
+        // canonicalize() adds the verbatim prefix; forward slashes are accepted.
+        assert_eq!(
+            normalize_windows_path(r"\\?\C:\Program Files\Portmaster\").as_deref(),
+            Some(r"c:\program files\portmaster")
+        );
+        assert_eq!(
+            normalize_windows_path("C:/Program Files/Xray/xray.exe").as_deref(),
+            Some(r"c:\program files\xray\xray.exe")
+        );
+        // Refused: network, device, relative, dot components, data streams.
+        for bad in [
+            r"\\server\share\xray.exe",
+            r"\\?\UNC\server\share\xray.exe",
+            r"\\.\pipe\xray",
+            "xray.exe",
+            r"Program Files\xray.exe",
+            r"C:\Program Files\..\Users\Public\xray.exe",
+            r"C:\Program Files\.\xray.exe",
+            r"C:\Program Files\xray.exe:hidden",
+            r"C:xray.exe",
+        ] {
+            assert_eq!(normalize_windows_path(bad), None, "{bad}");
+        }
+    }
+
+    /// Security regression: on Windows the SYSTEM service only runs an Xray
+    /// binary from the Portmaster binary directory or Program Files.
+    #[test]
+    fn windows_binary_must_be_inside_trusted_roots() {
+        let roots = vec![
+            r"\\?\C:\Program Files\Portmaster".to_string(),
+            r"C:\Program Files".to_string(),
+        ];
+        assert!(windows_path_within_roots(r"\\?\C:\Program Files\Portmaster\xray\xray-rust.exe", &roots));
+        assert!(windows_path_within_roots(r"c:\PROGRAM FILES\Xray\xray.exe", &roots));
+        // The data directory and user-writable places are refused.
+        assert!(!windows_path_within_roots(r"C:\ProgramData\Portmaster\xray\xray-rust.exe", &roots));
+        assert!(!windows_path_within_roots(r"C:\Users\Public\xray.exe", &roots));
+        assert!(!windows_path_within_roots(r"C:\Windows\Temp\xray.exe", &roots));
+        // Lookalike directory name is not inside the root.
+        assert!(!windows_path_within_roots(r"C:\Program Files Evil\xray.exe", &roots));
+        // The root itself is not a binary inside it.
+        assert!(!windows_path_within_roots(r"C:\Program Files", &roots));
+        // Network paths are refused even if a root were a network path.
+        assert!(!windows_path_within_roots(
+            r"\\server\share\xray.exe",
+            &[r"\\server\share".to_string()]
+        ));
+    }
+
+    #[test]
+    fn download_install_dir_is_not_the_windows_data_dir() {
+        let data = Path::new("data-dir");
+        let bin = Path::new("bin-dir");
+        let dir = xray_binary_install_dir(data, bin);
+        if cfg!(windows) {
+            assert_eq!(dir, bin.join("xray"));
+        } else {
+            assert_eq!(dir, data.join("xray"));
+        }
+    }
 
     #[test]
     fn resolves_explicit_and_missing_binary() {

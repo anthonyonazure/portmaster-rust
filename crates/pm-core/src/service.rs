@@ -1039,7 +1039,7 @@ impl Service {
             sync,
             metrics,
             xray,
-            os_integration: Mutex::new(crate::win_integration::initialize(&data_dir)),
+            os_integration: Mutex::new(crate::win_integration::initialize(&options.bin_dir)),
             profile_changes: Mutex::new(Some(profile_changes)),
             local_addr,
             listener: Mutex::new(initial_listener),

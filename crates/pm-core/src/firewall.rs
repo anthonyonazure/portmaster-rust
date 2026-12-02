@@ -1019,6 +1019,16 @@ impl BandwidthSink for NetqueryBandwidth {
     }
 }
 
+/// Path of the Windows kernel driver: always inside the binary directory.
+///
+/// Security: Windows only loads signed drivers, but a planted, signed and
+/// vulnerable driver would still be loaded by the SYSTEM service ("bring your
+/// own vulnerable driver"). The data directory is writable by ordinary users
+/// unless locked down, so the driver is never taken from there.
+pub fn kext_driver_path(bin_dir: &std::path::Path) -> std::path::PathBuf {
+    bin_dir.join("portmaster-kext.sys")
+}
+
 /// Dependencies of the firewall, supplied by the core service.
 pub struct FirewallDeps<'a> {
     pub config: Arc<Config>,
@@ -1206,16 +1216,7 @@ impl Firewall {
             #[cfg(windows)]
             winkext: Mutex::new(None),
             #[cfg(windows)]
-            winkext_path: {
-                // Go loads the driver from the binary updates directory.
-                // Fall back to data_dir for older layouts that keep it there.
-                let from_bin = bin_dir.join("portmaster-kext.sys");
-                if from_bin.exists() {
-                    from_bin
-                } else {
-                    data_dir.join("portmaster-kext.sys")
-                }
-            },
+            winkext_path: kext_driver_path(&bin_dir),
             subscription: Mutex::new(Some(
                 databases
                     .interface(pm_database::Options {
@@ -2230,6 +2231,14 @@ fn windows_verdict_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security regression: the kernel driver is loaded from the binary
+    /// directory only, never from the data directory.
+    #[test]
+    fn kext_driver_is_loaded_from_bin_dir_only() {
+        let bin = std::path::Path::new("bin-dir");
+        assert_eq!(kext_driver_path(bin), bin.join("portmaster-kext.sys"));
+    }
 
     #[test]
     fn firewall_cancellation_token_resets_on_start() {
