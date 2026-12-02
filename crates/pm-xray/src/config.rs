@@ -601,6 +601,14 @@ pub fn generate_config_full(
     Ok(config)
 }
 
+/// Whether a node id is safe to use in a file name: 1 to 64 characters from
+/// `A-Z a-z 0-9 - _` (generated ids are 16 hex digits).
+pub fn is_safe_node_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
 /// Writes a generated config into `data_dir/xray/xray-<node id>.json` and
 /// returns its path.
 pub fn write_config(
@@ -621,6 +629,12 @@ pub fn write_config_full(
     stats_port: u16,
     rules: Option<&[String]>,
 ) -> Result<PathBuf> {
+    // Security: the node id becomes part of a file name written by the root /
+    // SYSTEM service. Node records can be created through the database API, so
+    // the id must not be able to climb out of the config directory.
+    if !is_safe_node_id(&node.id) {
+        return Err(Error::Config(format!("invalid node id {:?}", node.id)));
+    }
     let directory = data_dir.join(CONFIG_DIR);
     std::fs::create_dir_all(&directory).map_err(|error| Error::Config(error.to_string()))?;
     #[cfg(unix)]
@@ -694,6 +708,26 @@ pub fn write_config_with_stats(
 mod tests {
     use super::*;
     use crate::model::Protocol;
+
+    /// Security regression: a node id cannot make the root service write a
+    /// config file outside its config directory.
+    #[test]
+    fn rejects_node_ids_that_escape_the_config_dir() {
+        assert!(is_safe_node_id("0123456789abcdef"));
+        assert!(is_safe_node_id("manual_node-1"));
+        for bad in ["", "../evil", r"..\..\Windows\evil", "a/b", "a\\b", "C:evil", "x.json", "a b"] {
+            assert!(!is_safe_node_id(bad), "{bad:?}");
+        }
+        assert!(!is_safe_node_id(&"a".repeat(65)));
+
+        let dir = std::env::temp_dir().join(format!("pm-xray-nodeid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut bad = node("vless://00000000-0000-0000-0000-000000000000@example.com:443?security=tls#n");
+        bad.id = "../../escaped".into();
+        assert!(write_config(&dir, &bad, 1080, InboundProtocol::Socks).is_err());
+        assert!(!dir.join("escaped.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn node(raw: &str) -> XrayNode {
         XrayNode {
