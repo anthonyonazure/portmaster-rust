@@ -150,6 +150,12 @@ fn gateways_from(default_if: &DefaultNetInterface) -> Vec<GatewayInfo> {
     gateways
 }
 
+/// Whether an interface index is a plain decimal number (1 to 10 digits).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn is_valid_interface_index(index: &str) -> bool {
+    !index.is_empty() && index.len() <= 10 && index.bytes().all(|b| b.is_ascii_digit())
+}
+
 /// Runs a PowerShell script with the same flags as Go
 /// `osdetail.RunPowershellCmd`.
 #[cfg(windows)]
@@ -187,6 +193,12 @@ fn default_interface() -> Result<DefaultNetInterface, String> {
         tracing::warn!("netenv: could not get dns server config: default interface index is missing");
         return Ok(default_if);
     }
+    // Security: the index is pasted into a PowerShell command run as SYSTEM.
+    // It comes from Windows itself, but only a plain number is accepted.
+    if !is_valid_interface_index(&default_if.interface_index) {
+        tracing::warn!(index = %default_if.interface_index, "netenv: ignoring malformed interface index");
+        return Ok(default_if);
+    }
 
     let script = format!(
         "Get-DnsClient -InterfaceIndex {} | ConvertTo-Json -Depth 1",
@@ -214,6 +226,15 @@ pub(crate) fn gateways() -> Result<Vec<GatewayInfo>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security regression: only a plain number reaches the PowerShell command.
+    #[test]
+    fn interface_index_must_be_a_number() {
+        assert!(is_valid_interface_index("12"));
+        for bad in ["", "12; Remove-Item C:\\x", "1 2", "-1", "12345678901", "$(calc)"] {
+            assert!(!is_valid_interface_index(bad), "{bad:?}");
+        }
+    }
 
     const FORMAT_LIST: &str = "\
 \r
