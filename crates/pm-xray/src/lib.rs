@@ -289,6 +289,37 @@ fn exists_in_path(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// Security check for a configured Xray binary path (Linux).
+///
+/// The core runs as root and starts this program, so it must not be a file an
+/// ordinary user could have planted or can swap: the file and its directory
+/// must be owned by root (or by the core's own user) and must not be writable
+/// by group or others. Other platforms are not checked here.
+#[cfg(target_os = "linux")]
+pub fn binary_location_is_trusted(path: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+
+    // Owner of /proc/self is the effective UID of this process.
+    let core_uid = std::fs::metadata("/proc/self").map(|m| m.uid()).unwrap_or(0);
+    let safe = |p: &Path| {
+        std::fs::metadata(p)
+            .map(|m| (m.uid() == 0 || m.uid() == core_uid) && m.mode() & 0o022 == 0)
+            .unwrap_or(false)
+    };
+    let Ok(real) = std::fs::canonicalize(path) else {
+        return false;
+    };
+    let parent_ok = real.parent().is_none_or(safe);
+    safe(&real) && parent_ok
+}
+
+/// Security check for a configured Xray binary path; not implemented on this
+/// platform, so every existing file is accepted (previous behaviour).
+#[cfg(not(target_os = "linux"))]
+pub fn binary_location_is_trusted(_path: &Path) -> bool {
+    true
+}
+
 /// Resolves the Xray binary path: explicit config, then standard locations, then PATH.
 /// On Windows, checks .exe extensions and standard installation directories.
 /// Returns `None` when nothing is found.
@@ -296,6 +327,13 @@ pub fn xray_binary_path(configured: &str, data_dir: &Path, bin_dir: &Path) -> Op
     if !configured.is_empty() {
         let path = Path::new(configured);
         if path.is_file() {
+            if !binary_location_is_trusted(path) {
+                tracing::warn!(
+                    path = %configured,
+                    "xray: refusing configured binary: it (or its directory) is not owned by root/the core user or is writable by others"
+                );
+                return None;
+            }
             return Some(configured.to_string());
         }
         #[cfg(windows)]
@@ -1565,17 +1603,61 @@ mod tests {
 
     #[test]
     fn resolves_explicit_and_missing_binary() {
-        let temp = std::env::temp_dir();
+        // A private directory: the shared temp dir itself is world-writable,
+        // which the Linux trust check refuses on purpose.
+        let temp = std::env::temp_dir().join(format!("xray-explicit-test-{}", std::process::id()));
+        std::fs::create_dir_all(&temp).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         assert!(xray_binary_path("/non/existent/path/xray", &temp, &temp).is_none());
 
-        let dummy_exe = temp.join(format!("dummy-test-{}.exe", std::process::id()));
+        let dummy_exe = temp.join("dummy-test.exe");
         std::fs::write(&dummy_exe, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&dummy_exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let path_str = dummy_exe.to_string_lossy().into_owned();
         assert_eq!(
             xray_binary_path(&path_str, &temp, &temp),
             Some(path_str.clone())
         );
-        let _ = std::fs::remove_file(&dummy_exe);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Security regression: a configured binary that any user could plant or
+    /// replace is refused, because the root core would execute it.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn refuses_binary_writable_by_others() {
+        use std::os::unix::fs::PermissionsExt;
+
+        // 1. File inside a world-writable directory (like /tmp).
+        let open_dir = std::env::temp_dir().join(format!("xray-open-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&open_dir).unwrap();
+        std::fs::set_permissions(&open_dir, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let planted = open_dir.join("xray");
+        std::fs::write(&planted, b"").unwrap();
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let planted_str = planted.to_string_lossy().into_owned();
+        assert!(xray_binary_path(&planted_str, &open_dir, &open_dir).is_none());
+
+        // 2. World-writable file inside a private directory.
+        let private_dir = std::env::temp_dir().join(format!("xray-private-dir-{}", std::process::id()));
+        std::fs::create_dir_all(&private_dir).unwrap();
+        std::fs::set_permissions(&private_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let writable = private_dir.join("xray");
+        std::fs::write(&writable, b"").unwrap();
+        std::fs::set_permissions(&writable, std::fs::Permissions::from_mode(0o777)).unwrap();
+        let writable_str = writable.to_string_lossy().into_owned();
+        assert!(xray_binary_path(&writable_str, &private_dir, &private_dir).is_none());
+
+        let _ = std::fs::remove_dir_all(&open_dir);
+        let _ = std::fs::remove_dir_all(&private_dir);
     }
 
     #[test]
