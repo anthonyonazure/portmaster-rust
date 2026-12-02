@@ -447,3 +447,35 @@ fn offline_check_loads_the_staged_index_from_download_dir() {
 fn repeat_duration_matches_go() {
     assert_eq!(pm_updates::UPDATE_TASK_REPEAT_DURATION, Duration::from_secs(3600));
 }
+
+/// Records every URL it is asked for and serves nothing.
+struct RecordingClient {
+    requested: std::sync::Mutex<Vec<String>>,
+}
+
+impl HttpClient for RecordingClient {
+    fn get(&self, url: &str) -> Result<Vec<u8>, String> {
+        self.requested.lock().unwrap().push(url.to_string());
+        Err("offline".to_string())
+    }
+}
+
+/// Security regression: a disabled updater (the binary updater in this build)
+/// makes no network request and installs nothing, whatever it is asked to do.
+#[test]
+fn disabled_updater_never_downloads_or_applies() {
+    let tree = TempTree::new("disabled");
+    let mut config = base_config(&tree);
+    config.disabled = true;
+    config.github_repo = Some("someone/else".to_string());
+    let client = Arc::new(RecordingClient {
+        requested: std::sync::Mutex::new(Vec::new()),
+    });
+    let updater = Updater::new(config, client.clone(), "1.0.0", None, None).expect("create updater");
+
+    assert!(updater.update_check().is_err());
+    assert!(updater.upgrade().is_err());
+    assert!(updater.force_update().is_err());
+    assert!(client.requested.lock().unwrap().is_empty(), "requested: {:?}", client.requested.lock().unwrap());
+    assert!(!std::path::Path::new(&tree.path_str("bin")).join("tool").exists());
+}

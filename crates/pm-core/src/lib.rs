@@ -2,6 +2,7 @@
 
 pub mod api_auth;
 pub mod cli;
+pub mod data_dir_acl;
 pub mod dns;
 pub mod logging;
 pub mod service;

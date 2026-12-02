@@ -95,22 +95,12 @@ impl UiArchives {
         }
 
         let zip_name = format!("{module}.zip");
-        let mut candidates = vec![self.bin_dir.join(&zip_name)];
-        if let Ok(data_dir) = std::env::var("PORTMASTER_DATA_DIR") {
-            candidates.push(PathBuf::from(data_dir).join(&zip_name));
-        }
-        #[cfg(windows)]
-        {
-            if let Ok(program_data) = std::env::var("ProgramData") {
-                let pd = PathBuf::from(&program_data).join("Portmaster");
-                candidates.push(pd.join(&zip_name));
-                candidates.push(pd.join("updates").join("windows_amd64").join("ui").join("modules").join(module).join(&zip_name));
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            candidates.push(PathBuf::from("/var/lib/portmaster").join(&zip_name));
-        }
+        let candidates = archive_candidates(
+            &self.bin_dir,
+            &zip_name,
+            std::env::var("PORTMASTER_DATA_DIR").ok().as_deref(),
+            cfg!(windows),
+        );
 
         let path = candidates
             .into_iter()
@@ -124,6 +114,27 @@ impl UiArchives {
             .insert(module.to_string(), Arc::clone(&archive));
         Ok(archive)
     }
+}
+
+/// Candidate locations of a UI module archive.
+///
+/// Security: on Windows only the binary directory is used. The data directory
+/// (`%ProgramData%\Portmaster`) is writable by ordinary users unless locked
+/// down, and the trusted desktop app loads this UI with full API rights.
+pub fn archive_candidates(
+    bin_dir: &Path,
+    zip_name: &str,
+    data_dir_env: Option<&str>,
+    windows: bool,
+) -> Vec<PathBuf> {
+    let mut candidates = vec![bin_dir.join(zip_name)];
+    if !windows {
+        if let Some(data_dir) = data_dir_env {
+            candidates.push(PathBuf::from(data_dir).join(zip_name));
+        }
+        candidates.push(PathBuf::from("/var/lib/portmaster").join(zip_name));
+    }
+    candidates
 }
 
 impl Archive {
@@ -362,6 +373,17 @@ pub fn register_ui_endpoints(api: &Api) -> crate::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security regression: on Windows UI archives come from the binary
+    /// directory only, never from the data directory.
+    #[test]
+    fn windows_archives_come_from_bin_dir_only() {
+        let bin = Path::new("bin-dir");
+        let windows = archive_candidates(bin, "portmaster.zip", Some(r"C:\ProgramData\Portmaster"), true);
+        assert_eq!(windows, vec![bin.join("portmaster.zip")]);
+        let linux = archive_candidates(bin, "portmaster.zip", Some("/var/lib/portmaster"), false);
+        assert_eq!(linux[0], bin.join("portmaster.zip"));
+    }
 
     #[test]
     fn content_types() {

@@ -46,17 +46,46 @@ pub struct UiState {
 #[derive(Clone, Debug)]
 pub struct PilotDir(pub PathBuf);
 
-/// Finds the active Rust WASM asset directory, preferring `<data-dir>/rust-ui`,
-/// `<bin-dir>/rust-ui`, system installs, and repo `desktop/rust-ui/dist`, falling
-/// back to legacy `pilot-web` locations only when `rust-ui` is absent.
+/// Candidate directories for a UI asset bundle named `name`.
+///
+/// Security: on Windows only the binary directory is used. The data directory
+/// is writable by ordinary users unless locked down, and the trusted desktop
+/// app loads this UI with full API rights. Relative development paths
+/// (resolved against the service's working directory) are only included in
+/// debug builds.
+pub fn ui_dir_candidates(
+    data_dir: &Path,
+    bin_dir: &Path,
+    name: &str,
+    dev_relative: &[&str],
+    windows: bool,
+    debug_build: bool,
+) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if windows {
+        candidates.push(bin_dir.join(name));
+    } else {
+        candidates.push(data_dir.join(name));
+        candidates.push(bin_dir.join(name));
+        candidates.push(PathBuf::from("/usr/lib/portmaster").join(name));
+    }
+    if debug_build {
+        candidates.extend(dev_relative.iter().map(PathBuf::from));
+    }
+    candidates
+}
+
+/// Finds the active Rust WASM asset directory: `rust-ui` first, then the
+/// legacy `pilot-web`, from the locations in [`ui_dir_candidates`].
 pub fn find_rust_ui_dir(data_dir: &Path, bin_dir: &Path) -> PathBuf {
-    let rust_candidates = [
-        data_dir.join(RUST_UI_ASSET_DIR),
-        bin_dir.join(RUST_UI_ASSET_DIR),
-        PathBuf::from("/usr/lib/portmaster").join(RUST_UI_ASSET_DIR),
-        PathBuf::from("desktop/rust-ui/dist"),
-        PathBuf::from("../desktop/rust-ui/dist"),
-    ];
+    let rust_candidates = ui_dir_candidates(
+        data_dir,
+        bin_dir,
+        RUST_UI_ASSET_DIR,
+        &["desktop/rust-ui/dist", "../desktop/rust-ui/dist"],
+        cfg!(windows),
+        cfg!(debug_assertions),
+    );
     if let Some(found) = rust_candidates
         .iter()
         .find(|p| p.is_dir() && p.join("index.html").is_file())
@@ -64,13 +93,14 @@ pub fn find_rust_ui_dir(data_dir: &Path, bin_dir: &Path) -> PathBuf {
         return found.clone();
     }
 
-    let pilot_candidates = [
-        data_dir.join(PILOT_ASSET_DIR),
-        bin_dir.join(PILOT_ASSET_DIR),
-        PathBuf::from("/usr/lib/portmaster").join(PILOT_ASSET_DIR),
-        PathBuf::from("pilot/leptos/web"),
-        PathBuf::from("../pilot/leptos/web"),
-    ];
+    let pilot_candidates = ui_dir_candidates(
+        data_dir,
+        bin_dir,
+        PILOT_ASSET_DIR,
+        &["pilot/leptos/web", "../pilot/leptos/web"],
+        cfg!(windows),
+        cfg!(debug_assertions),
+    );
     if let Some(found) = pilot_candidates
         .iter()
         .find(|p| p.is_dir() && p.join("index.html").is_file())
@@ -78,12 +108,21 @@ pub fn find_rust_ui_dir(data_dir: &Path, bin_dir: &Path) -> PathBuf {
         return found.clone();
     }
 
-    data_dir.join(RUST_UI_ASSET_DIR)
+    if cfg!(windows) {
+        bin_dir.join(RUST_UI_ASSET_DIR)
+    } else {
+        data_dir.join(RUST_UI_ASSET_DIR)
+    }
 }
 
 /// Finds an installed native Qt desktop GUI binary (`portmaster-qt`), if available.
 pub fn find_qt_binary(bin_dir: &Path, data_dir: &Path) -> Option<PathBuf> {
-    let mut candidates = vec![bin_dir.join(QT_BIN_NAME), data_dir.join(QT_BIN_NAME)];
+    // Reported to the UI only; never executed by the core. Still, no
+    // user-writable locations (Windows data directory, /tmp) in release builds.
+    let mut candidates = vec![bin_dir.join(QT_BIN_NAME)];
+    if !cfg!(windows) {
+        candidates.push(data_dir.join(QT_BIN_NAME));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
             candidates.push(parent.join(QT_BIN_NAME));
@@ -96,9 +135,10 @@ pub fn find_qt_binary(bin_dir: &Path, data_dir: &Path) -> Option<PathBuf> {
         candidates.push(PathBuf::from("/usr/local/bin/portmaster-qt"));
         candidates.push(PathBuf::from("/usr/bin/portmaster-qt"));
     }
-    candidates.push(PathBuf::from("desktop/qt-ui/build").join(QT_BIN_NAME));
-    candidates.push(PathBuf::from("../desktop/qt-ui/build").join(QT_BIN_NAME));
-    candidates.push(PathBuf::from("/tmp/pm-qt-build").join(QT_BIN_NAME));
+    if cfg!(debug_assertions) {
+        candidates.push(PathBuf::from("desktop/qt-ui/build").join(QT_BIN_NAME));
+        candidates.push(PathBuf::from("../desktop/qt-ui/build").join(QT_BIN_NAME));
+    }
 
     candidates.into_iter().find(|p| p.is_file())
 }
@@ -675,6 +715,20 @@ async fn handle_axum(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security regression: on Windows the UI is served from the binary
+    /// directory only; release builds never use relative development paths.
+    #[test]
+    fn windows_ui_comes_from_bin_dir_only() {
+        let data = Path::new("data-dir");
+        let bin = Path::new("bin-dir");
+        let windows = ui_dir_candidates(data, bin, RUST_UI_ASSET_DIR, &["dev/dist"], true, false);
+        assert_eq!(windows, vec![bin.join(RUST_UI_ASSET_DIR)]);
+        let linux_release = ui_dir_candidates(data, bin, RUST_UI_ASSET_DIR, &["dev/dist"], false, false);
+        assert!(!linux_release.contains(&PathBuf::from("dev/dist")));
+        let debug = ui_dir_candidates(data, bin, RUST_UI_ASSET_DIR, &["dev/dist"], true, true);
+        assert!(debug.contains(&PathBuf::from("dev/dist")));
+    }
 
     #[test]
     fn cleans_pilot_paths() {
