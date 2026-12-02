@@ -126,6 +126,17 @@ impl Service {
     /// API listener.
     pub async fn start(options: &Options) -> anyhow::Result<Service> {
         let data_dir = options.data_dir.clone();
+        // Security: lock the data directory down before anything reads from
+        // it (Windows: protected ACL, Users read-only; Unix: no group/other
+        // write). A failure is logged loudly but does not stop the firewall.
+        pm_database::ensure_directory(&data_dir)?;
+        if let Err(error) = crate::data_dir_acl::lock_down(&data_dir) {
+            tracing::error!(
+                %error,
+                dir = %data_dir.display(),
+                "security: could not lock down the data directory permissions; ordinary users may be able to create files in it"
+            );
+        }
         let databases_dir = data_dir.join("databases");
         pm_database::ensure_directory(&databases_dir)?;
         pm_database::ensure_directory(&options.log_dir)?;
