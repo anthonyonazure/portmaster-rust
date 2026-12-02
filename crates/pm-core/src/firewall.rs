@@ -1019,6 +1019,17 @@ impl BandwidthSink for NetqueryBandwidth {
     }
 }
 
+/// Verdict for a packet that is released without a decision (a panic while
+/// handling it, an error path, or shutdown).
+///
+/// Security: fail closed, like the Linux queue (`VerdictHandle` drops
+/// unanswered packets) and like the packet dispatcher documents. The Windows
+/// packet previously accepted such packets, so any handler failure let the
+/// connection through.
+pub fn unhandled_packet_verdict() -> pm_interception::Verdict {
+    pm_interception::Verdict::Drop
+}
+
 /// Path of the Windows kernel driver: always inside the binary directory.
 ///
 /// Security: Windows only loads signed drivers, but a planted, signed and
@@ -2033,7 +2044,7 @@ impl pm_firewall::packet::QueuedPacket for WinPacket {
 impl Drop for WinPacket {
     fn drop(&mut self) {
         if !self.verdict_set.load(Ordering::Acquire) {
-            let _ = self.set_verdict(pm_interception::Verdict::Accept);
+            let _ = self.set_verdict(unhandled_packet_verdict());
         }
     }
 }
@@ -2231,6 +2242,13 @@ fn windows_verdict_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Security regression: on Windows a packet without a decision is
+    /// dropped (fail closed), not accepted.
+    #[test]
+    fn unhandled_packets_fail_closed() {
+        assert_eq!(unhandled_packet_verdict(), pm_interception::Verdict::Drop);
+    }
 
     /// Security regression: the kernel driver is loaded from the binary
     /// directory only, never from the data directory.
