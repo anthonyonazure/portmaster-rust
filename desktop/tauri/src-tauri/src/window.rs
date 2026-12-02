@@ -211,28 +211,41 @@ pub fn do_after_main_window_created() {
 /// If the Portmaster API is unreachable and there's no main window yet, we show the
 /// splash-screen window.
 pub fn open_window(app: &AppHandle) -> Result<WebviewWindow> {
-    if app.portmaster().is_reachable() {
-        match app.get_webview_window("main") {
-            Some(win) => {
-                if let Ok(true) = win.is_minimized() {
-                    let _ = win.unminimize();
-                }
-                app.portmaster().show_window();
-                let _ = win.show();
-                let _ = win.set_focus();
-                set_window_icon(&win);
-                Ok(win)
-            }
-            None => {
-                app.portmaster().show_window();
-
-                create_main_window(app)
-            }
+    if let Some(win) = app.get_webview_window("main") {
+        if let Ok(true) = win.is_minimized() {
+            let _ = win.unminimize();
         }
+        app.portmaster().show_window();
+        let _ = win.show();
+        let _ = win.set_focus();
+        set_window_icon(&win);
+        return Ok(win);
+    }
+
+    if app.portmaster().is_reachable() {
+        crate::portapi::client::lease_api_port_open();
+        app.portmaster().show_window();
+        let win = create_main_window(app)?;
+        let _ = win.show();
+        let _ = win.set_focus();
+        set_window_icon(&win);
+        Ok(win)
     } else {
         debug!("Show splash screen");
         create_splash_window(app)
     }
+}
+
+/// Opens the window and navigates to the specified target URL.
+pub fn open_window_target(app: &AppHandle, target_url: &str) -> Result<WebviewWindow> {
+    let win = open_window(app)?;
+    // Do not replace the splash or a working window with an unreachable UI URL.
+    if win.label().eq("main") && app.portmaster().is_reachable() {
+        if let Ok(url) = target_url.parse() {
+            let _ = win.navigate(url);
+        }
+    }
+    Ok(win)
 }
 
 /// If the Portmaster Websocket database API is reachable the window will be navigated

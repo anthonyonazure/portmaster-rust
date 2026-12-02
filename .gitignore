@@ -1,6 +1,8 @@
 # Compiled binaries
 *.exe
+*.zip
 dist/
+target/
 
 # Dist dir
 dist
@@ -67,4 +69,13 @@ desktop/tauri/src-tauri/intel/
 windows_kext/test/_testcert/
 windows_kext/test/_out/
 windows_kext/test/_delme/
+# Local plans and notes
+docs/
 _docs_local/
+
+# IDE configs
+.vscode/
+.idea/
+
+skills/
+.claude/skills

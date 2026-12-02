@@ -7,7 +7,10 @@ use chrono::{DateTime, Local};
 use log::{debug, error};
 use tauri::{
     image::Image,
-    menu::{Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem, SubmenuBuilder},
+    menu::{
+        CheckMenuItemBuilder, Menu, MenuBuilder, MenuItemBuilder, PredefinedMenuItem,
+        SubmenuBuilder,
+    },
     tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder},
     Manager, Wry,
 };
@@ -26,14 +29,16 @@ use crate::{
         types::{Request, Response},
     },
     portmaster::PortmasterExt,
-    window::{create_main_window, may_navigate_to_ui, open_window},
+    window::{create_main_window, may_navigate_to_ui, open_window, open_window_target},
 };
-use tauri_plugin_dialog::{DialogExt, MessageDialogButtons};
 
 pub type AppIcon = TrayIcon<Wry>;
 pub type ContextMenu = Menu<Wry>;
 
 static SPN_STATE: AtomicBool = AtomicBool::new(false);
+static SPN_USE_STATE: AtomicBool = AtomicBool::new(false);
+pub(crate) static ACTIVE_UI_IS_QT: AtomicBool = AtomicBool::new(true);
+static ACTIVE_UI_IS_RUST: AtomicBool = AtomicBool::new(false);
 
 #[derive(Copy, Clone)]
 enum IconColor {
@@ -46,9 +51,14 @@ enum IconColor {
 static CURRENT_ICON_COLOR: RwLock<IconColor> = RwLock::new(IconColor::Red);
 pub static USER_THEME: RwLock<dark_light::Mode> = RwLock::new(dark_light::Mode::Unspecified);
 const OPEN_KEY: &str = "open";
+const OPEN_ANGULAR_KEY: &str = "open_angular";
+const OPEN_RUST_KEY: &str = "open_rust";
+const OPEN_QT_KEY: &str = "open_qt";
+const OPEN_BROWSER_KEY: &str = "open_browser";
 const EXIT_UI_KEY: &str = "exit_ui";
 const SPN_STATUS_KEY: &str = "spn_status";
 const SPN_BUTTON_KEY: &str = "spn_toggle";
+const SPN_USE_KEY: &str = "spn_route_all";
 const GLOBAL_STATUS_KEY: &str = "global_status";
 const SHUTDOWN_KEY: &str = "shutdown";
 const SYSTEM_THEME_KEY: &str = "system_theme";
@@ -141,6 +151,36 @@ fn get_icon(icon: IconColor) -> &'static [u8] {
     }
 }
 
+pub(crate) fn find_qt_binary() -> Option<std::path::PathBuf> {
+    #[cfg(windows)]
+    let name = "portmaster-qt.exe";
+    #[cfg(not(windows))]
+    let name = "portmaster-qt";
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(p) = exe.parent().map(|d| d.join(name)) {
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        for p in [
+            "/usr/lib/portmaster/portmaster-qt",
+            "/opt/safing/portmaster/portmaster-qt",
+            "/usr/local/bin/portmaster-qt",
+            "/usr/bin/portmaster-qt",
+        ] {
+            let pb = std::path::PathBuf::from(p);
+            if pb.is_file() {
+                return Some(pb);
+            }
+        }
+    }
+    None
+}
+
 fn build_tray_menu(
     app: &tauri::AppHandle,
     status: &str,
@@ -149,7 +189,13 @@ fn build_tray_menu(
 ) -> core::result::Result<ContextMenu, Box<dyn std::error::Error>> {
     load_theme(app);
 
-    let open_btn = MenuItemBuilder::with_id(OPEN_KEY, "Open App").build(app)?;
+    let open_angular_btn = MenuItemBuilder::with_id(OPEN_ANGULAR_KEY, "Open Angular UI").build(app)?;
+    let open_rust_btn = MenuItemBuilder::with_id(OPEN_RUST_KEY, "Open Rust WASM UI").build(app)?;
+    let qt_available = find_qt_binary().is_some();
+    let open_qt_btn = MenuItemBuilder::with_id(OPEN_QT_KEY, "Open Qt 6 Native GUI")
+        .enabled(qt_available)
+        .build(app)?;
+    let open_browser_btn = MenuItemBuilder::with_id(OPEN_BROWSER_KEY, "Open in Web Browser").build(app)?;
     let exit_ui_btn = MenuItemBuilder::with_id(EXIT_UI_KEY, "Exit UI").build(app)?;
     let shutdown_btn = MenuItemBuilder::with_id(SHUTDOWN_KEY, "Shut Down Portmaster").build(app)?;
 
@@ -167,9 +213,9 @@ fn build_tray_menu(
     // Pause items
     let (pause_status_item, pause_status_time_item, resume_item) = if pause_info.interception || pause_info.spn {
         let status_text = match (pause_info.interception, pause_info.spn) {
-            (true, true) => "Portmaster and SPN are paused",
+            (true, true) => "Portmaster and Xray VPN are paused",
             (true, false) => "Portmaster is paused", 
-            (false, true) => "SPN is paused",
+            (false, true) => "Xray VPN is paused",
             _ => unreachable!(), // We already checked at least one is true
         };
         let status_item = MenuItemBuilder::with_id(PAUSE_INFO_KEY, status_text).enabled(false).build(app).ok();
@@ -192,19 +238,30 @@ fn build_tray_menu(
         (None, None, None)
     };
 
-    // SPN button    
-    let (spn_enabled, spn_button_text ) = match spn_status_text {
-        "disabled" => { (false, "Enable SPN") }
-        _ => { (true, "Disable SPN") },
+    // Xray VPN connection + global routing mode
+    let spn_flag = SPN_STATE.load(Ordering::Acquire);
+    let effective_spn_status = match (spn_status_text, spn_flag) {
+        ("disabled" | "" | "unknown", true) => "connecting",
+        (other, _) => other,
     };
-    
-    let spn_status = MenuItemBuilder::with_id(SPN_STATUS_KEY, format!("SPN: {}", spn_status_text))
+    let (spn_enabled, spn_button_text, spn_status_display) = match effective_spn_status {
+        "connected" => (true, "Disconnect Xray VPN", "Connected"),
+        "connecting" => (true, "Cancel Xray VPN", "Connecting..."),
+        "failed" => (false, "Connect Xray VPN", "Failed"),
+        "disabled" | "" => (false, "Connect Xray VPN", "Disconnected"),
+        other => (false, "Connect Xray VPN", other),
+    };
+
+    let spn_status = MenuItemBuilder::with_id(SPN_STATUS_KEY, format!("Xray VPN: {}", spn_status_display))
         .enabled(false)
         .build(app)
         .unwrap();
     let spn_button = MenuItemBuilder::with_id(SPN_BUTTON_KEY, spn_button_text)
         .build(app)
         .unwrap();
+    let spn_use_item = CheckMenuItemBuilder::with_id(SPN_USE_KEY, "Route All Apps via Xray VPN")
+        .checked(SPN_USE_STATE.load(Ordering::Acquire))
+        .build(app)?;
 
     // Setup Icon theme submenu
     let system_theme = MenuItemBuilder::with_id(SYSTEM_THEME_KEY, "System")
@@ -223,9 +280,9 @@ fn build_tray_menu(
 
     // Setup Pause/Resume menu items
     let disabled_spn_pause = (!spn_enabled && !pause_info.spn) || pause_info.interception;
-    let pause_spn_5min_item = MenuItemBuilder::with_id(PAUSE_SPN_5_KEY, "Pause SPN for 5 minutes").enabled(!disabled_spn_pause).build(app)?;
-    let pause_spn_15min_item = MenuItemBuilder::with_id(PAUSE_SPN_15_KEY, "Pause SPN for 15 minutes").enabled(!disabled_spn_pause).build(app)?;
-    let pause_spn_1hour_item = MenuItemBuilder::with_id(PAUSE_SPN_60_KEY, "Pause SPN for 1 hour").enabled(!disabled_spn_pause).build(app)?;
+    let pause_spn_5min_item = MenuItemBuilder::with_id(PAUSE_SPN_5_KEY, "Pause Xray VPN for 5 minutes").enabled(!disabled_spn_pause).build(app)?;
+    let pause_spn_15min_item = MenuItemBuilder::with_id(PAUSE_SPN_15_KEY, "Pause Xray VPN for 15 minutes").enabled(!disabled_spn_pause).build(app)?;
+    let pause_spn_1hour_item = MenuItemBuilder::with_id(PAUSE_SPN_60_KEY, "Pause Xray VPN for 1 hour").enabled(!disabled_spn_pause).build(app)?;
 
     let pause_pm_5min_item = MenuItemBuilder::with_id(PAUSE_PM_5_KEY, "Pause for 5 minutes").build(app)?;
     let pause_pm_15min_item = MenuItemBuilder::with_id(PAUSE_PM_15_KEY, "Pause for 15 minutes").build(app)?;
@@ -284,12 +341,18 @@ fn build_tray_menu(
 
     items.push(&spn_status);
     items.push(&spn_button);
+    items.push(&spn_use_item);
     items.push(&s);
 
     items.push(&theme_menu);
     items.push(&s);
     
-    items.push(&open_btn);
+    items.push(&open_angular_btn);
+    items.push(&open_rust_btn);
+    if qt_available {
+        items.push(&open_qt_btn);
+    }
+    items.push(&open_browser_btn);
     items.push(&s);
 
     items.push(&exit_ui_btn);
@@ -303,6 +366,36 @@ fn build_tray_menu(
     Ok(menu)
 }
 
+pub(crate) fn spawn_qt_gui_no_tray() -> bool {
+    if let Some(qt_bin) = find_qt_binary() {
+        match std::process::Command::new(&qt_bin).arg("--no-tray").spawn() {
+            Ok(mut child) => {
+                // Reap the child asynchronously so closed Qt windows never leave <defunct> zombies.
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+                return true;
+            }
+            Err(err) => {
+                error!("[tauri] failed to launch portmaster-qt ({}): {}", qt_bin.display(), err);
+            }
+        }
+    }
+    false
+}
+
+pub(crate) fn open_active_ui_flavor(app: &tauri::AppHandle) {
+    if ACTIVE_UI_IS_QT.load(Ordering::Acquire) && spawn_qt_gui_no_tray() {
+        return;
+    }
+    crate::portapi::client::lease_api_port_open();
+    if ACTIVE_UI_IS_RUST.load(Ordering::Acquire) {
+        let _ = open_window_target(app, "http://127.0.0.1:817/rust/");
+    } else {
+        let _ = open_window(app);
+    }
+}
+
 pub fn setup_tray_menu(
     app: &mut tauri::App,
 ) -> core::result::Result<AppIcon, Box<dyn std::error::Error>> {
@@ -313,23 +406,25 @@ pub fn setup_tray_menu(
         .menu(&menu)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             EXIT_UI_KEY => {
-                let handle = app.clone();
-                app.dialog()
-                    .message("This does not stop the Portmaster system service")
-                    .title("Do you really want to quit the user interface?")
-                    .buttons(MessageDialogButtons::OkCancelCustom(
-                        "Yes, exit".to_owned(),
-                        "No".to_owned(),
-                    ))
-                    .show(move |answer| {
-                        if answer {
-                            // let _ = handle.emit("exit-requested", "");
-                            handle.exit(0);
-                        }
-                    });
+                app.exit(0);
             }
             OPEN_KEY => {
-                let _ = open_window(app);
+                open_active_ui_flavor(app);
+            }
+            OPEN_ANGULAR_KEY => {
+                crate::portapi::client::lease_api_port_open();
+                let _ = open_window_target(app, "http://127.0.0.1:817/ui/modules/portmaster/");
+            }
+            OPEN_RUST_KEY => {
+                crate::portapi::client::lease_api_port_open();
+                let _ = open_window_target(app, "http://127.0.0.1:817/rust/");
+            }
+            OPEN_QT_KEY => {
+                let _ = spawn_qt_gui_no_tray();
+            }
+            OPEN_BROWSER_KEY => {
+                crate::portapi::client::lease_api_port_open();
+                let _ = open::that_detached("http://127.0.0.1:817");
             }
             RELOAD_KEY => {
                 if let Ok(mut win) = open_window(app) {
@@ -350,14 +445,25 @@ pub fn setup_tray_menu(
                 };
             }
             SPN_BUTTON_KEY => {
-                if SPN_STATE.load(Ordering::Acquire) {
-                    app.portmaster().set_spn_enabled(false);
-                } else {
-                    app.portmaster().set_spn_enabled(true);
-                }
+                let current_state = SPN_STATE.load(Ordering::Acquire);
+                let target_enabled = !current_state;
+                // The config subscription updates SPN_STATE (and the icon) once
+                // the core accepts the change; do not show a fake state here.
+                app.portmaster().set_spn_enabled(target_enabled);
+            }
+            SPN_USE_KEY => {
+                let current = SPN_USE_STATE.load(Ordering::Acquire);
+                app.portmaster().set_spn_use(!current);
             }
             SHUTDOWN_KEY => {
                 app.portmaster().trigger_shutdown();
+                let handle = app.clone();
+                tokio::spawn(async move {
+                    tokio::time::sleep(tokio::time::Duration::from_millis(2000)).await;
+                    handle.exit(0);
+                    tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
+                    std::process::exit(0);
+                });
             }
             SYSTEM_THEME_KEY => update_icon_theme(app, dark_light::Mode::Unspecified),
             DARK_THEME_KEY => update_icon_theme(app, dark_light::Mode::Dark),
@@ -376,8 +482,6 @@ pub fn setup_tray_menu(
             }
         })
         .on_tray_icon_event(|tray, event| {
-            // not supported on linux
-
             if let tauri::tray::TrayIconEvent::Click {
                 id: _,
                 position: _,
@@ -387,7 +491,22 @@ pub fn setup_tray_menu(
             } = event
             {
                 if let (MouseButton::Left, MouseButtonState::Down) = (button, button_state) {
-                    let _ = open_window(tray.app_handle());
+                    let app = tray.app_handle();
+                    if let Some(win) = app.get_webview_window("main") {
+                        if win.is_minimized().unwrap_or(false) {
+                            let _ = win.unminimize();
+                            let _ = win.show();
+                            let _ = win.set_focus();
+                        } else if win.is_visible().unwrap_or(false) {
+                            let _ = app.save_window_state(crate::WINDOW_STATE_FLAGS_TO_SAVE);
+                            let _ = win.destroy();
+                            crate::portapi::client::release_api_port_lease();
+                        } else {
+                            open_active_ui_flavor(app);
+                        }
+                    } else {
+                        open_active_ui_flavor(app);
+                    }
                 }
             }
         })
@@ -408,7 +527,12 @@ pub fn update_icon(icon: AppIcon, system_status: SystemStatus, spn_status: Strin
         system_status_types::StateType::Error => ("Insecure", IconColor::Red),
         system_status_types::StateType::Warning => ("Insecure", IconColor::Yellow),
         _ => {
-            let color = match spn_status.as_str() {
+            let spn_flag = SPN_STATE.load(Ordering::Acquire);
+            let effective_spn_status = match (spn_status.as_str(), spn_flag) {
+                ("disabled" | "" | "unknown", true) => "connecting",
+                (other, _) => other,
+            };
+            let color = match effective_spn_status {
                 "connected" | "connecting" => IconColor::Blue,
                 _ => IconColor::Green,
             };
@@ -483,12 +607,35 @@ pub async fn tray_handler(cli: PortAPI, app: tauri::AppHandle) {
         Ok(rx) => rx,
         Err(err) => {
             error!(
-                "cancel try_handler: failed to subscribe to 'runtime:spn/enable': {}",
+                "cancel try_handler: failed to subscribe to 'config:spn/enable': {}",
                 err
             );
             return;
         }
     };
+
+    let mut spn_use_subscription = match cli
+        .request(Request::QuerySubscribe(
+            "query config:spn/use".to_string(),
+        ))
+        .await
+    {
+        Ok(rx) => rx,
+        Err(err) => {
+            error!(
+                "cancel try_handler: failed to subscribe to 'config:spn/use': {}",
+                err
+            );
+            return;
+        }
+    };
+
+    let mut ui_flavor_subscription = cli
+        .request(Request::QuerySubscribe(
+            "query config:core/uiFlavor".to_string(),
+        ))
+        .await
+        .ok();
 
     let mut portmaster_shutdown_event_subscription = match cli
         .request(Request::Subscribe(
@@ -522,7 +669,7 @@ pub async fn tray_handler(cli: PortAPI, app: tauri::AppHandle) {
         }
     };
 
-    update_icon_color(&icon, IconColor::Blue);
+    update_icon_color(&icon, IconColor::Green);
 
     let mut system_status = SystemStatus::default();
     let mut spn_status: String = "".to_string();
@@ -591,30 +738,38 @@ pub async fn tray_handler(cli: PortAPI, app: tauri::AppHandle) {
                 }
             },
             msg = spn_config_subscription.recv() => {
-                let msg = match msg {
-                    Some(m) => m,
-                    None => { break }
-                };
-
-                let res = match msg {
-                    Response::Ok(key, payload) => Some((key, payload)),
-                    Response::New(key, payload) => Some((key, payload)),
-                    Response::Update(key, payload) => Some((key, payload)),
-                    _ => None,
-                };
-
-                if let Some((_, payload)) = res {
-                    match payload.parse::<BooleanValue>() {
-                        Ok(value) => {
-                            SPN_STATE.store(value.value.unwrap_or(false), Ordering::Release);
-                        },
-                        Err(err) => match err {
-                            ParseError::Json(err) => {
-                                error!("failed to parse config value: {}", err)
-                            },
-                            _ => {
-                                error!("unknown error when parsing config value")
+                let Some(msg) = msg else { break };
+                if let Some(enabled) = parse_bool_config_response(msg) {
+                    SPN_STATE.store(enabled, Ordering::Release);
+                    update_icon(icon.clone(), system_status.clone(), spn_status.clone());
+                }
+            },
+            msg = spn_use_subscription.recv() => {
+                let Some(msg) = msg else { break };
+                if let Some(use_all) = parse_bool_config_response(msg) {
+                    SPN_USE_STATE.store(use_all, Ordering::Release);
+                    update_icon(icon.clone(), system_status.clone(), spn_status.clone());
+                }
+            },
+            Some(msg) = async {
+                match ui_flavor_subscription.as_mut() {
+                    Some(rx) => rx.recv().await,
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Response::Ok(_, p) | Response::New(_, p) | Response::Update(_, p) = msg {
+                    if let Ok(v) = p.parse::<serde_json::Value>() {
+                        let val = v.get("Value").and_then(|x| x.as_str())
+                            .or_else(|| v.get("DefaultValue").and_then(|x| x.as_str()))
+                            .unwrap_or("qt");
+                        let is_qt = val == "qt";
+                        ACTIVE_UI_IS_QT.store(is_qt, Ordering::Release);
+                        ACTIVE_UI_IS_RUST.store(val == "rust-wasm", Ordering::Release);
+                        if is_qt {
+                            if let Some(win) = app.get_webview_window("main") {
+                                let _ = win.destroy();
                             }
+                            crate::portapi::client::release_api_port_lease();
                         }
                     }
                 }
@@ -654,6 +809,22 @@ pub async fn tray_handler(cli: PortAPI, app: tauri::AppHandle) {
     }
 
     update_icon_nostate(icon.clone());
+}
+
+fn parse_bool_config_response(msg: Response) -> Option<bool> {
+    let payload = match msg {
+        Response::Ok(_, payload) | Response::New(_, payload) | Response::Update(_, payload) => {
+            payload
+        }
+        _ => return None,
+    };
+    match payload.parse::<BooleanValue>() {
+        Ok(value) => Some(value.value.unwrap_or(false)),
+        Err(err) => {
+            error!("failed to parse boolean config value: {:?}", err);
+            None
+        }
+    }
 }
 
 pub fn update_icon_nostate(icon: AppIcon) {

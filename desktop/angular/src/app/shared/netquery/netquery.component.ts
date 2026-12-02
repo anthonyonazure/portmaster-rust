@@ -15,9 +15,10 @@ import { IPScopeNames, LocalAppProfile, NetqueryHelper } from "./connection-help
 import { SfngSearchbarFields } from "./searchbar";
 import { SfngTagbarValue } from "./tag-bar";
 import { Parser } from "./textql";
-import { connectionFieldTranslation, mergeConditions } from "./utils";
-import { DefaultBandwidthChartConfig } from "./line-chart/line-chart";
+import { createLocalizedFieldTranslation, mergeConditions } from "./utils";
+import { createLocalizedBandwidthChartConfig } from "./line-chart/line-chart";
 import { INTEGRATION_SERVICE } from "src/app/integration";
+import { I18nService, LocalizedValueService } from 'src/i18n';
 
 interface Suggestion<T = any> extends PossilbeValue<T> {
   count: number;
@@ -143,62 +144,69 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
 
   private integration = inject(INTEGRATION_SERVICE);
 
+  private readonly i18n = inject(I18nService);
+  private readonly localized = inject(LocalizedValueService);
+
   /** @private the date format for the nz-range-picker */
   dateFormat = getLocaleDateFormat(getLocaleId(this.localeId), FormatWidth.Medium)
 
   /** @private A list of quick-date settings for the nz-range-picker */
-  quickDateSettings: QuickDateSetting[] = [
-    {
-      name: 'Today',
-      apply: () => {
-        const now = new Date();
-        return [
-          new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0),
-          new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, -1),
-        ]
-      }
-    },
-    {
-      name: 'Last 24 Hours',
-      apply: () => {
-        const now = new Date();
-        return [
-          new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() - 24, now.getMinutes(), now.getSeconds()),
-          now
-        ]
-      }
-    },
-    {
-      name: 'Last 7 Days',
-      apply: () => {
-        const now = new Date();
-        return [
-          new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7, now.getHours(), now.getMinutes(), now.getSeconds()),
-          now,
-        ]
-      }
-    },
-    {
-      name: 'Last Month',
-      apply: () => {
-        const now = new Date();
-        return [
-          new Date(now.getFullYear(), now.getMonth() - 1, now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()),
-          now,
-        ]
-      }
-    },
-  ]
+  quickDateSettings: QuickDateSetting[] = this.buildQuickDateSettings();
+
+  /** Rebuild the quick-date labels for the currently selected language. */
+  private buildQuickDateSettings(): QuickDateSetting[] {
+    return [
+      {
+        name: this.i18n.t('nq.today'),
+        apply: () => {
+          const now = new Date();
+          return [
+            new Date(now.getFullYear(), now.getMonth(), now.getDate(), 0, 0, 0),
+            new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, -1),
+          ]
+        }
+      },
+      {
+        name: this.i18n.t('nq.last24h'),
+        apply: () => {
+          const now = new Date();
+          return [
+            new Date(now.getFullYear(), now.getMonth(), now.getDate(), now.getHours() - 24, now.getMinutes(), now.getSeconds()),
+            now
+          ]
+        }
+      },
+      {
+        name: this.i18n.t('nq.last7d'),
+        apply: () => {
+          const now = new Date();
+          return [
+            new Date(now.getFullYear(), now.getMonth(), now.getDate() - 7, now.getHours(), now.getMinutes(), now.getSeconds()),
+            now,
+          ]
+        }
+      },
+      {
+        name: this.i18n.t('nq.lastMonth'),
+        apply: () => {
+          const now = new Date();
+          return [
+            new Date(now.getFullYear(), now.getMonth() - 1, now.getDate(), now.getHours(), now.getMinutes(), now.getSeconds()),
+            now,
+          ]
+        }
+      },
+    ];
+  }
 
   applyQuickDateSetting(qds: QuickDateSetting) {
     const [from, to] = qds.apply()
 
-    const fromStr = formatDate(from, 'medium', this.localeId)
-    const toStr = formatDate(to, 'medium', this.localeId)
+    this.dateFilter = [from, to]
 
     this.onFieldsParsed({
-      from: [fromStr],
-      to: [toStr]
+      from: [from.toISOString()],
+      to: [to.toISOString()]
     }, true)
   }
 
@@ -232,8 +240,8 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
   /** @private The bandwidth chart data */
   bwChartData: BandwidthChartResult<any>[] = [];
 
-  /** @private The configuration for the bandwidth chart */
-  readonly bwChartConfig = DefaultBandwidthChartConfig;
+  /** @private The configuration for the bandwidth chart (rebuilt on language change) */
+  bwChartConfig = createLocalizedBandwidthChartConfig(this.i18n);
 
   /** @private The list of "pro-tips" that are defined in the template. Only one pro-tip will be rendered depending on proTipIdx */
   @ViewChildren('proTip', { read: TemplateRef })
@@ -322,10 +330,10 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
     .pipe(
       map(profile => {
         if (!profile) {
-          return false;
+          return true;
         }
 
-        return profile.current_plan?.feature_ids?.includes(FeatureID.History) || false;
+        return profile.current_plan?.feature_ids?.includes(FeatureID.History) ?? true;
       })
     );
 
@@ -333,10 +341,10 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
     .pipe(
       map(profile => {
         if (!profile) {
-          return false;
+          return true;
         }
 
-        return profile.current_plan?.feature_ids?.includes(FeatureID.Bandwidth) || false;
+        return profile.current_plan?.feature_ids?.includes(FeatureID.Bandwidth) ?? true;
       })
     );
 
@@ -417,6 +425,13 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
       toValueTs = Number(values[1]) * 1000
     }
 
+    if (isNaN(fromValueTs) && this.dateFilter?.[0] instanceof Date && !isNaN(this.dateFilter[0].getTime())) {
+      fromValueTs = this.dateFilter[0].getTime();
+    }
+    if (isNaN(toValueTs) && this.dateFilter?.[1] instanceof Date && !isNaN(this.dateFilter[1].getTime())) {
+      toValueTs = this.dateFilter[1].getTime();
+    }
+
     const fromValid = !isNaN(fromValueTs)
     const toValid = !isNaN(toValueTs)
 
@@ -494,18 +509,8 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
     encrypted: {},
     scope: {
       visible: 'combinedMenu',
-      menuTitle: 'Network Scope',
-      suggestions: objKeys(IPScopeNames)
-        .sort()
-        .filter(key => key !== IPScope.Undefined)
-        .map(scope => {
-          return {
-            Name: IPScopeNames[scope],
-            Value: scope,
-            count: 0,
-            Description: ''
-          }
-        })
+      menuTitle: this.i18n.t('nq.filterNetworkScope'),
+      suggestions: this.buildScopeSuggestions(),
     },
     verdict: {},
     started: {},
@@ -518,33 +523,20 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
     ip_protocol: {},
     direction: {
       visible: 'combinedMenu',
-      menuTitle: 'Direction',
-      suggestions: [
-        {
-          Name: 'Inbound',
-          Value: 'inbound',
-          Description: '',
-          count: 0,
-        },
-        {
-          Name: 'Outbound',
-          Value: 'outbound',
-          Description: '',
-          count: 0,
-        }
-      ]
+      menuTitle: this.i18n.t('nq.filterDirection'),
+      suggestions: this.buildDirectionSuggestions(),
     },
     exit_node: {},
     asn: {},
     active: {
       visible: 'combinedMenu',
-      menuTitle: 'Active',
-      suggestions: booleanSuggestionValues(),
+      menuTitle: this.i18n.t('nq.filterActive'),
+      suggestions: this.buildActiveSuggestions(),
     },
     tunneled: {
       visible: 'combinedMenu',
       menuTitle: 'SPN',
-      suggestions: booleanSuggestionValues(),
+      suggestions: this.buildActiveSuggestions(),
       tipupKey: 'spn'
     },
     from: {
@@ -555,8 +547,8 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
     },
   })
 
-  /** Translations for the connection field names */
-  keyTranslation = connectionFieldTranslation;
+  /** Translations for the connection field names (rebuilt on language change) */
+  keyTranslation = createLocalizedFieldTranslation(this.i18n);
 
   /** A list of keys for group-by */
   groupByKeys: string[] = [];
@@ -564,7 +556,64 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
   /** A list of keys for sorting */
   orderByKeys: string[] = [];
 
+  private buildScopeSuggestions(): Suggestion<IPScope>[] {
+    return objKeys(IPScopeNames)
+      .sort()
+      .filter(key => key !== IPScope.Undefined)
+      .map(scope => ({
+        Name: this.localized.localize(scope, 'scope', IPScopeNames[scope]),
+        Value: scope,
+        count: 0,
+        Description: '',
+      }));
+  }
+
+  private buildDirectionSuggestions(): Suggestion<string>[] {
+    return [
+      { Name: this.i18n.t('nq.inbound'), Value: 'inbound', Description: '', count: 0 },
+      { Name: this.i18n.t('nq.outbound'), Value: 'outbound', Description: '', count: 0 },
+    ];
+  }
+
+  private buildActiveSuggestions(): Suggestion<boolean>[] {
+    return booleanSuggestionValues(this.i18n);
+  }
+
+  /**
+   * Refresh every label that was built once from translated strings. Existing
+   * counts and filter state are preserved so a language switch never resets
+   * the active query.
+   */
+  private localizeModels(): void {
+    const carryCounts = (fresh: Suggestion<any>[], previous: Suggestion<any>[]): Suggestion<any>[] =>
+      fresh.map(s => ({
+        ...s,
+        count: previous.find(old => old.Value === s.Value)?.count ?? 0,
+      }));
+
+    this.models.scope.menuTitle = this.i18n.t('nq.filterNetworkScope');
+    this.models.direction.menuTitle = this.i18n.t('nq.filterDirection');
+    this.models.active.menuTitle = this.i18n.t('nq.filterActive');
+
+    this.models.scope.suggestions = carryCounts(this.buildScopeSuggestions(), this.models.scope.suggestions);
+    this.models.direction.suggestions = carryCounts(this.buildDirectionSuggestions(), this.models.direction.suggestions);
+    this.models.active.suggestions = carryCounts(this.buildActiveSuggestions(), this.models.active.suggestions);
+    this.models.tunneled.suggestions = carryCounts(this.buildActiveSuggestions(), this.models.tunneled.suggestions);
+  }
+
   ngOnInit(): void {
+    // Rebuild all pre-computed, translated TS values whenever the UI language
+    // changes - no component re-creation, no loss of filter state.
+    this.i18n.language$
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe(() => {
+        this.quickDateSettings = this.buildQuickDateSettings();
+        this.localizeModels();
+        this.keyTranslation = createLocalizedFieldTranslation(this.i18n);
+        this.bwChartConfig = createLocalizedBandwidthChartConfig(this.i18n);
+        this.cdr.markForCheck();
+      });
+
     // Prepare the datasource that is used to initialize the DynamicItemPaginator.
     // It basically has a "view" function that executes the current page query
     // but with page-number and page-size applied.
@@ -640,13 +689,20 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
               }
             })
               .pipe(
+                catchError(err => {
+                  this.actionIndicator.error(
+                    this.i18n.t('nq.internalError'),
+                    this.actionIndicator.getErrorMessgae(err)
+                  );
+                  return of({ totalCount: [] as any[], totalConnCount: [] as any[] });
+                }),
                 map(response => {
                   // the the correct resulsts here which depend on whether or not
                   // we're applying a group by.
                   let totalCount = 0;
-                  if (response?.totalCount) {
+                  if (response?.totalCount?.length) {
                     if (this.groupByKeys.length === 0 ) {
-                      totalCount = response.totalCount[0].totalCount;
+                      totalCount = response.totalCount[0]?.totalCount || 0;
                     } else {
                       totalCount = response.totalCount.length;
                     }
@@ -672,8 +728,8 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
                 .pipe(
                   catchError(err => {
                     this.actionIndicator.error(
-                      'Internal Error',
-                      'Failed to load chart: ' + this.actionIndicator.getErrorMessgae(err)
+                      this.i18n.t('nq.internalError'),
+                      this.i18n.t('nq.loadChartFailed') + ' ' + this.actionIndicator.getErrorMessgae(err)
                     );
 
                     return of([] as ChartResult[]);
@@ -683,8 +739,8 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
                 .pipe(
                   catchError(err => {
                     this.actionIndicator.error(
-                      'Internal Error',
-                      'Failed to load bandwidth chart: ' + this.actionIndicator.getErrorMessgae(err)
+                      this.i18n.t('nq.internalError'),
+                      this.i18n.t('nq.loadBwChartFailed') + ' ' + this.actionIndicator.getErrorMessgae(err)
                     );
 
                     return of([] as BandwidthChartResult<any>[]);
@@ -1034,7 +1090,7 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
             }
 
             if (!allowedKeys.has(val as any)) {
-              this.actionIndicator.error("Invalid search query", "Column " + val + " is not allowed for groupby")
+              this.actionIndicator.error(this.i18n.t('nq.invalidQuery'), this.i18n.t('nq.groupbyNotAllowed', { col: val }))
               return false;
             }
             return true;
@@ -1047,7 +1103,7 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
         this.orderByKeys = (fields.orderBy || this.orderByKeys)
           .filter(val => {
             if (!allowedKeys.has(val as any)) {
-              this.actionIndicator.error("Invalid search query", "Column " + val + " is not allowed for orderby")
+              this.actionIndicator.error(this.i18n.t('nq.invalidQuery'), this.i18n.t('nq.orderbyNotAllowed', { col: val }))
               return false;
             }
             return true;
@@ -1057,7 +1113,7 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
       }
 
       if (!allowedKeys.has(key)) {
-        this.actionIndicator.error("Invalid search query", "Column " + key + " is not allowed for filtering");
+        this.actionIndicator.error(this.i18n.t('nq.invalidQuery'), this.i18n.t('nq.filterNotAllowed', { col: key }));
         return;
       }
 
@@ -1071,7 +1127,7 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
           }
 
           if (typeof val === 'object' && '$ne' in val) {
-            this.actionIndicator.error("NOT conditions are not yet supported")
+            this.actionIndicator.error(this.i18n.t('nq.notConditions'))
             return;
           }
 
@@ -1143,10 +1199,10 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
   copyQuery() {
     this.integration.writeToClipboard(this.getQueryString())
       .then(() => {
-        this.actionIndicator.success("Query copied to clipboard", 'Go ahead and share your query!')
+        this.actionIndicator.success(this.i18n.t('nq.queryCopied'), this.i18n.t('nq.queryCopiedHint'))
       })
       .catch((err) => {
-        this.actionIndicator.error('Failed to copy to clipboard', this.actionIndicator.getErrorMessgae(err))
+        this.actionIndicator.error(this.i18n.t('nq.copyFailed'), this.actionIndicator.getErrorMessgae(err))
       })
   }
 
@@ -1280,16 +1336,17 @@ export class SfngNetqueryViewer implements OnInit, OnDestroy, AfterViewInit {
   }
 
   onDateRangeChange(event: Date[]) {
-    if (event.length >= 1) {
+    this.dateFilter = event ? [...event] : [];
+    if (event && event.length >= 1 && event[0]) {
       event[0] = new Date(event[0].getFullYear(), event[0].getMonth(), event[0].getDate(), 0, 0, 0)
-      this.onFieldsParsed({ from: [formatDate(event[0], 'medium', this.localeId)] }, true)
+      this.onFieldsParsed({ from: [event[0].toISOString()] }, true)
     } else {
       this.onFieldsParsed({ from: [] }, true)
     }
 
-    if (event.length >= 2) {
+    if (event && event.length >= 2 && event[1]) {
       event[1] = new Date(event[1].getFullYear(), event[1].getMonth(), event[1].getDate() + 1, 0, 0, -1)
-      this.onFieldsParsed({ to: [formatDate(event[1], 'medium', this.localeId)] }, true)
+      this.onFieldsParsed({ to: [event[1].toISOString()] }, true)
     } else {
       this.onFieldsParsed({ to: [] }, true)
     }
@@ -1353,16 +1410,16 @@ function initializeModels(models: { [key: string]: Partial<Model<any>> }): { [ke
   return models as any;
 }
 
-function booleanSuggestionValues(): Suggestion<any>[] {
+function booleanSuggestionValues(i18n: I18nService): Suggestion<any>[] {
   return [
     {
-      Name: 'Yes',
+      Name: i18n.t('common.yes'),
       Value: true,
       Description: '',
       count: 0,
     },
     {
-      Name: 'No',
+      Name: i18n.t('common.no'),
       Value: false,
       Description: '',
       count: 0,

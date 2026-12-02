@@ -1,0 +1,18 @@
+# Reviewed gitleaks false positives (security review, 2026-12-02).
+# Safing public update-signing keys (identical to upstream service/configure/updates.go),
+# throwaway jess test-fixture keys, config key names, and a dummy test key (bytes 0x01..0x20).
+crates/fixtures/m0/jess-ts/test-signer-2.recipient:generic-api-key:5
+crates/fixtures/m0/jess-ts/test-signer-2.signet:generic-api-key:5
+crates/fixtures/m0/jess-ts/test-signer.recipient:generic-api-key:5
+crates/fixtures/m0/jess-ts/test-signer.signet:generic-api-key:5
+crates/fixtures/m0/jess.json:generic-api-key:469
+crates/fixtures/m0/jess.json:generic-api-key:470
+crates/fixtures/m0/jess.json:generic-api-key:472
+crates/fixtures/m0/profile_options.json:generic-api-key:500
+crates/fixtures/m0/profile_options.json:generic-api-key:574
+crates/pm-jess/src/keys.rs:generic-api-key:17
+crates/pm-jess/src/keys.rs:generic-api-key:19
+crates/pm-jess/src/keys.rs:generic-api-key:7
+crates/pm-jess/src/keys.rs:generic-api-key:9
+crates/pm-xray/src/subscription.rs:generic-api-key:1184
+desktop/angular/src/app/shared/config/generic-setting/generic-setting.ts:generic-api-key:74

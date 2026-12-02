@@ -1,0 +1,30 @@
+[package]
+name = "pm-winplatform"
+version = "0.1.0"
+edition.workspace = true
+description = "Windows platform integrations for the Portmaster core (iphlpapi, ETW, OS details, binmeta)"
+license.workspace = true
+
+[dependencies]
+sha1.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.52", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_System_Threading",
+    "Win32_System_Diagnostics_ToolHelp",
+] }
+
+# This crate intentionally uses a small, audited amount of `unsafe` for
+# Windows FFI calls. It does NOT inherit `[lints] workspace = true`, which is
+# how Cargo opts a member out of the workspace-wide `unsafe_code = forbid`
+# (`workspace = false` is not valid in Cargo's `[lints]` table). It sets
+# `unsafe_code = "deny"` itself and re-enables unsafe only on the concrete
+# extern modules under `#[cfg(windows)]`.
+[lints.rust]
+unsafe_code = "deny"

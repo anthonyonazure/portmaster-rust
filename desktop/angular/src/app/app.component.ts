@@ -103,6 +103,21 @@ export class AppComponent implements OnInit, AfterViewInit {
     (window as any).portapi = portapi;
   }
 
+  exitApp(e: Event) {
+    e.stopPropagation();
+    this.integration.exitApp();
+  }
+
+  shutdownApp(e: Event) {
+    e.stopPropagation();
+    this.exitService.setShutdownOverlay();
+    if (this.integration instanceof TauriIntegrationService) {
+      (this.integration as TauriIntegrationService).shutdownApp();
+    } else {
+      this.exitService.shutdownPortmaster();
+    }
+  }
+
   onSideDashChange(state: 'expanded' | 'collapsed' | 'force-overlay') {
     if (state === 'force-overlay') {
       state = 'expanded';
@@ -202,7 +217,7 @@ export class AppComponent implements OnInit, AfterViewInit {
     this.sideDashOpen.next(this.sideDashStatus !== 'collapsed')
 
     if (this.integration instanceof TauriIntegrationService) {
-      let tauri = this.integration;
+      const tauri = this.integration;
 
       tauri.shouldShow()
         .then(show => {

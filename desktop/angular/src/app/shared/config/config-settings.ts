@@ -45,6 +45,14 @@ import {
 } from './import-dialog/import-dialog.component';
 
 import { subsystems, SubsystemWithExpertise } from './subsystems'
+import { I18nService } from 'src/i18n';
+
+const OBSOLETE_SETTINGS = new Set([
+  'spn/routingAlgorithm',
+  'spn/transitHubPolicy',
+  'spn/exitHubPolicy',
+  'spn/enable',
+]);
 
 interface Category {
   name: string;
@@ -204,7 +212,21 @@ export class ConfigSettingsViewComponent
     private actionIndicator: ActionIndicatorService,
     private portapi: PortapiService,
     private dialog: SfngDialogService,
+    public i18n: I18nService,
   ) { }
+
+  getSubsystemName(subsys: SubsystemWithExpertise): string {
+    const key = `subsys.${subsys?.ID}`;
+    const tr = this.i18n.t(key);
+    return tr !== key ? tr : (subsys?.Name || '');
+  }
+
+  getCategoryName(name: string): string {
+    const slug = (name || '').toLowerCase().replace(/[\s/]+/g, '-');
+    const key = `cat.${slug}`;
+    const tr = this.i18n.t(key);
+    return tr !== key ? tr : name;
+  }
 
   openImportDialog() {
     const importConfig: ImportConfig = {
@@ -282,7 +304,7 @@ export class ConfigSettingsViewComponent
     const subsys = this.subsystems.find(
       (subsys) => s.Key === subsys.ToggleOptionKey
     );
-    if (!!subsys) {
+    if (subsys) {
       // trigger a reload of the page as we now might need to show more
       // settings.
       this.onSettingsChange.next(this.onSettingsChange.getValue());
@@ -343,12 +365,15 @@ export class ConfigSettingsViewComponent
           });
 
           settings.forEach((setting) => {
+            if (OBSOLETE_SETTINGS.has(setting.Key)) {
+              return;
+            }
             let pushed = false;
             this.subsystems.forEach((subsys) => {
+              const prefix = subsys.ConfigKeySpace.slice('config:'.length);
               if (
-                setting.Key.startsWith(
-                  subsys.ConfigKeySpace.slice('config:'.length)
-                )
+                setting.Key.startsWith(prefix) ||
+                (subsys.ID === 'xray' && setting.Key.startsWith('spn/'))
               ) {
                 // get the category name annotation and fallback to 'others'
                 let catName = 'other';
@@ -422,11 +447,11 @@ export class ConfigSettingsViewComponent
               subsys.hasUserDefinedValues = hasUserDefinedValues;
 
               let toggleOption: Setting | undefined = undefined;
-              for (let c of categories) {
+              for (const c of categories) {
                 toggleOption = c.settings.find(
                   (s) => s.Key === subsys.ToggleOptionKey
                 );
-                if (!!toggleOption) {
+                if (toggleOption) {
                   // Determine the effective enabled state: per-app value takes
                   // priority, then the globally-configured value (GlobalDefault),
                   // and finally the hardcoded DefaultValue.
@@ -528,7 +553,7 @@ export class ConfigSettingsViewComponent
   private intersectionCallback() {
     // search our parents for the element that's scrollable
     let elem: HTMLElement = this.elementRef.nativeElement;
-    while (!!elem) {
+    while (elem) {
       if (elem.scrollTop > 0) {
         break;
       }
@@ -543,8 +568,8 @@ export class ConfigSettingsViewComponent
     }
 
     // get the elements offset to page-top
-    var offsetTop = 0;
-    if (!!elem) {
+    let offsetTop = 0;
+    if (elem) {
       const viewRect = elem.getBoundingClientRect();
       offsetTop = viewRect.top;
     }
@@ -586,7 +611,7 @@ export class ConfigSettingsViewComponent
    * @param id The ID of the anchor element to scroll to.
    */
   scrollTo(id: string, cat?: Category) {
-    if (!!cat) {
+    if (cat) {
       cat.collapsed = false;
     }
     document.getElementById(id)?.scrollIntoView({
