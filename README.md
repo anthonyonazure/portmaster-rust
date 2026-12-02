@@ -1,7 +1,5 @@
 # Portmaster (Rust Core & Unlocked Edition)
 
-[![CI](https://github.com/VLOD-ZDOV/portmaster-rust/actions/workflows/ci.yml/badge.svg)](https://github.com/VLOD-ZDOV/portmaster-rust/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/VLOD-ZDOV/portmaster-rust?include_prereleases)](https://github.com/VLOD-ZDOV/portmaster-rust/releases/latest)
 [![License](https://img.shields.io/badge/license-GPL--3.0-blue.svg)](LICENSE)
 
 An advanced, privacy-first application firewall and traffic controller for Linux and Windows.
@@ -38,29 +36,21 @@ This fork modernizes Portmaster by introducing a high-performance **Rust Core** 
 
 ---
 
-## Quick Installation & Patcher
+## Status of this fork: build from source, no installer
 
-If you already have Portmaster installed or want to switch your installation to the Rust Core and modern UI, run the one-liner for your platform:
-
-### Linux (One-Liner)
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/VLOD-ZDOV/portmaster-rust/main/scripts/patch-portmaster.sh | sudo bash
-```
-
-*Options:*
-- Switch to Go core: `sudo ./scripts/patch-portmaster.sh --core go`
-- Restore previous installation: `sudo ./scripts/patch-portmaster.sh --restore`
-
-### Windows (PowerShell Administrator)
-
-```powershell
-irm https://raw.githubusercontent.com/VLOD-ZDOV/portmaster-rust/main/scripts/patch-portmaster.ps1 | iex
-```
-
-*Options:*
-- Switch to Go core: `.\scripts\patch-portmaster.ps1 -Core go`
-- Restore previous installation: `.\scripts\patch-portmaster.ps1 -Restore`
+> **Security notice.** This repository is a fork of
+> [VLOD-ZDOV/portmaster-rust](https://github.com/VLOD-ZDOV/portmaster-rust),
+> which is itself a fork of [safing/portmaster](https://github.com/safing/portmaster).
+> It publishes **no releases and no installer**. The upstream fork's
+> `curl ... | sudo bash` and `irm ... | iex` one-liners were removed on purpose:
+> they download unsigned, unverified binaries from a third party's GitHub
+> releases and install them as root / SYSTEM.
+>
+> The scripts in `scripts/patch-portmaster.*` remain for reference, now have no
+> default download source, and still do not verify what they download. Do not
+> run them against a machine you care about.
+>
+> Build from source (below) and review the code before running it anywhere.
 
 ---
 

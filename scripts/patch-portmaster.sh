@@ -5,12 +5,18 @@
 # and modern unlocked web UI with Xray proxy integration.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/VLOD-ZDOV/portmaster-rust/main/scripts/patch-portmaster.sh | sudo bash
-#   sudo ./scripts/patch-portmaster.sh [--core rs|go] [--tag latest|<version>] [--restore]
+#   sudo ./scripts/patch-portmaster.sh --repo <owner>/<repo> [--core rs|go] [--tag latest|<version>]
+#   sudo ./scripts/patch-portmaster.sh --restore
+#
+# SECURITY WARNING: this script downloads binaries from a GitHub release and
+# installs them as root. It does NOT verify signatures or checksums. There is
+# no default release source: you must name one you trust with --repo (or the
+# PORTMASTER_PATCHER_REPO environment variable). Never pipe it from the web
+# into `sudo bash`. Building from source is the supported path in this fork.
 #
 set -euo pipefail
 
-REPO="VLOD-ZDOV/portmaster-rust"
+REPO="${PORTMASTER_PATCHER_REPO:-}"
 TARGET_CORE="rs"
 TAG="latest"
 ACTION="patch"
@@ -25,6 +31,10 @@ while [[ $# -gt 0 ]]; do
       TAG="$2"
       shift 2
       ;;
+    --repo)
+      REPO="$2"
+      shift 2
+      ;;
     --restore)
       ACTION="restore"
       shift
@@ -34,6 +44,7 @@ while [[ $# -gt 0 ]]; do
       echo "Usage: $0 [options]"
       echo "  --core rs|go       Choose core implementation (default: rs)"
       echo "  --tag <tag>        GitHub release tag or 'latest' (default: latest)"
+      echo "  --repo <owner/repo> GitHub repository to download releases from (required, no default)"
       echo "  --restore          Restore previous core from backup"
       exit 0
       ;;
@@ -106,6 +117,13 @@ if [[ "${ACTION}" == "restore" ]]; then
   fi
   echo "[+] Restore completed successfully."
   exit 0
+fi
+
+if [[ -z "${REPO}" ]]; then
+  echo "[!] No release source configured. This fork publishes no releases and the" >&2
+  echo "    patcher has no default download source on purpose. Build from source, or" >&2
+  echo "    pass --repo <owner>/<repo> naming a release you trust (unverified download)." >&2
+  exit 1
 fi
 
 echo "=========================================================="

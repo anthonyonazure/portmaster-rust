@@ -6,8 +6,15 @@
 
 .DESCRIPTION
     Usage in PowerShell (Run as Administrator):
-        irm https://raw.githubusercontent.com/VLOD-ZDOV/portmaster-rust/main/scripts/patch-portmaster.ps1 | iex
-        .\scripts\patch-portmaster.ps1 [-Core rs|go] [-Tag latest|<tag>] [-Restore]
+        .\scripts\patch-portmaster.ps1 -Repo <owner>/<repo> [-Core rs|go] [-Tag latest|<tag>]
+        .\scripts\patch-portmaster.ps1 -Restore
+
+    SECURITY WARNING: this script downloads binaries from a GitHub release and
+    installs them as Administrator/SYSTEM. It does NOT verify signatures or
+    checksums. There is no default release source: you must name one you trust
+    with -Repo (or the PORTMASTER_PATCHER_REPO environment variable). Never pipe
+    it from the web into Invoke-Expression. Building from source is the
+    supported path in this fork.
 #>
 
 function Invoke-PortmasterPatch {
@@ -18,6 +25,8 @@ function Invoke-PortmasterPatch {
 
         [string]$Tag = "latest",
 
+        [string]$Repo = "",
+
         [switch]$Restore
     )
 
@@ -27,6 +36,15 @@ function Invoke-PortmasterPatch {
     }
     if ($env:PORTMASTER_TAG -and (-not $PSBoundParameters.ContainsKey('Tag'))) {
         $Tag = $env:PORTMASTER_TAG
+    }
+    if ($env:PORTMASTER_PATCHER_REPO -and (-not $PSBoundParameters.ContainsKey('Repo'))) {
+        $Repo = $env:PORTMASTER_PATCHER_REPO
+    }
+    # Refuse before touching anything (the network repair below already
+    # stops services and can reset DNS).
+    if (-not $Restore -and [string]::IsNullOrWhiteSpace($Repo)) {
+        Write-Error "No release source configured. This fork publishes no releases and the patcher has no default download source on purpose. Build from source, or pass -Repo <owner>/<repo> naming a release you trust (unverified download)."
+        return
     }
 
     $ErrorActionPreference = "Stop"
@@ -75,7 +93,6 @@ function Invoke-PortmasterPatch {
     # Pre-patch network self-healing
     Repair-NetworkState
 
-    $Repo = "VLOD-ZDOV/portmaster-rust"
     $InstallDir = "C:\Program Files\Portmaster"
 
     # Resolve DataDir: C:\ProgramData\Portmaster with fallback to $env:ProgramData\Portmaster and safing path
