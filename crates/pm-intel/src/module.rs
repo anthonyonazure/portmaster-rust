@@ -82,8 +82,10 @@ impl FilterListsModule {
                     return Ok(());
                 }
                 Err(error) => {
-                    tracing::debug!(
-                        "intel/filterlists: failed to load bloom filters from cache: {error}"
+                    // Visible on purpose: until the next update rebuilds them,
+                    // no filter list blocks anything.
+                    tracing::warn!(
+                        "intel/filterlists: failed to load saved filter lists, they will be rebuilt by the next update: {error}"
                     );
                 }
             }
