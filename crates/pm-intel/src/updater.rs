@@ -140,7 +140,16 @@ pub fn update_filter_lists(
         );
     }
 
-    let cache_version = cache_database_version_or_zero(cache);
+    // Like Go `getCacheDatabaseVersionOrZero`: lists that are not loaded count
+    // as version zero, so the update rebuilds them. Otherwise a failed load at
+    // startup (for example unreadable saved bloom filters) would leave the
+    // lists off until a newer list version is published, because the version
+    // stamp in the cache already matches the newest files.
+    let cache_version = if lists.is_loaded() {
+        cache_database_version_or_zero(cache)
+    } else {
+        Version::parse("v0.0.0").expect("valid version")
+    };
     let order = resolve_update_order(valid, &cache_version);
     if order.is_empty() {
         tracing::debug!("intel/filterlists: ignoring update, latest version is already used");
