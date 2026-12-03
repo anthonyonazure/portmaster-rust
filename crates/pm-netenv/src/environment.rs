@@ -7,7 +7,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock, RwLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use pm_netutils::is_valid_fqdn;
 use serde::{Deserialize, Serialize};
@@ -278,6 +278,10 @@ pub struct EnvironmentCache {
     gateways_loaded: AtomicBool,
     nameservers: RwLock<Vec<Nameserver>>,
     gateways: RwLock<Vec<GatewayInfo>>,
+    // One refresh at a time. Callers that arrive while a refresh runs wait
+    // for its result instead of reading the not yet filled cache.
+    nameservers_refresh: Mutex<()>,
+    gateways_refresh: Mutex<()>,
 }
 
 impl EnvironmentCache {
@@ -291,20 +295,49 @@ impl EnvironmentCache {
             gateways_loaded: AtomicBool::new(false),
             nameservers: RwLock::new(Vec::new()),
             gateways: RwLock::new(Vec::new()),
+            nameservers_refresh: Mutex::new(()),
+            gateways_refresh: Mutex::new(()),
         }
     }
 
-    /// Returns the currently active nameservers, like Go `Nameservers`.
-    pub fn nameservers(&self) -> Vec<Nameserver> {
-        if self.nameservers_loaded.load(Ordering::SeqCst) && !self.nameservers_flag.is_set() {
-            return self
-                .nameservers
+    fn cached_nameservers(&self) -> Option<Vec<Nameserver>> {
+        (self.nameservers_loaded.load(Ordering::SeqCst) && !self.nameservers_flag.is_set()).then(
+            || {
+                self.nameservers
+                    .read()
+                    .unwrap_or_else(|error| error.into_inner())
+                    .clone()
+            },
+        )
+    }
+
+    fn cached_gateways(&self) -> Option<Vec<GatewayInfo>> {
+        (self.gateways_loaded.load(Ordering::SeqCst) && !self.gateways_flag.is_set()).then(|| {
+            self.gateways
                 .read()
                 .unwrap_or_else(|error| error.into_inner())
-                .clone();
+                .clone()
+        })
+    }
+
+    /// Returns the currently active nameservers, like Go `Nameservers`.
+    ///
+    /// Concurrent callers during a refresh wait for its result. Marking the
+    /// cache loaded before the lookup finished handed them an empty list; on
+    /// Windows, where the lookup runs PowerShell for seconds, the resolver
+    /// could start without any system DNS servers that way.
+    pub fn nameservers(&self) -> Vec<Nameserver> {
+        if let Some(cached) = self.cached_nameservers() {
+            return cached;
+        }
+        let _refresh = self
+            .nameservers_refresh
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(cached) = self.cached_nameservers() {
+            return cached;
         }
         self.nameservers_flag.refresh();
-        self.nameservers_loaded.store(true, Ordering::SeqCst);
 
         match self.source.nameservers() {
             Ok(found) => {
@@ -316,6 +349,7 @@ impl EnvironmentCache {
             }
             Err(error) => tracing::warn!("netenv: failed to refresh nameservers: {error}"),
         }
+        self.nameservers_loaded.store(true, Ordering::SeqCst);
         self.nameservers
             .read()
             .unwrap_or_else(|error| error.into_inner())
@@ -324,16 +358,20 @@ impl EnvironmentCache {
 
     /// Returns the currently active gateways with metadata, like Go
     /// `GatewaysInfo`.
+    /// Concurrent callers during a refresh wait for its result, like
+    /// [`EnvironmentCache::nameservers`].
     pub fn gateways_info(&self) -> Vec<GatewayInfo> {
-        if self.gateways_loaded.load(Ordering::SeqCst) && !self.gateways_flag.is_set() {
-            return self
-                .gateways
-                .read()
-                .unwrap_or_else(|error| error.into_inner())
-                .clone();
+        if let Some(cached) = self.cached_gateways() {
+            return cached;
+        }
+        let _refresh = self
+            .gateways_refresh
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        if let Some(cached) = self.cached_gateways() {
+            return cached;
         }
         self.gateways_flag.refresh();
-        self.gateways_loaded.store(true, Ordering::SeqCst);
 
         match self.source.gateways() {
             Ok(found) => {
@@ -345,6 +383,7 @@ impl EnvironmentCache {
             }
             Err(error) => tracing::warn!("netenv: failed to refresh gateways: {error}"),
         }
+        self.gateways_loaded.store(true, Ordering::SeqCst);
         self.gateways
             .read()
             .unwrap_or_else(|error| error.into_inner())
