@@ -168,10 +168,30 @@ fn system_interface_addresses() -> Vec<(IpAddr, IpAddr)> {
     Vec::new()
 }
 
-/// The environment of the running system: `pm-netenv` for the online state,
-/// `/etc/resolv.conf` for nameservers and interface addresses (`getifaddrs`) for local networks.
+/// Converts the operating system's nameservers as reported by `pm-netenv`,
+/// dropping repeated IPs like Go `addNameservers`.
+pub fn nameservers_from_netenv(list: Vec<pm_netenv::Nameserver>) -> Vec<Nameserver> {
+    dedupe_nameservers(
+        list.into_iter()
+            .map(|ns| Nameserver {
+                ip: ns.ip,
+                search: ns.search,
+            })
+            .collect(),
+    )
+}
+
+/// The environment of the running system: `pm-netenv` for the online state
+/// and the operating system's nameservers, interface addresses (`getifaddrs`)
+/// for local networks.
 ///
-/// Nameservers from D-Bus (NetworkManager) and Windows are not read;
+/// Nameservers come from `pm-netenv`, like Go's resolver uses
+/// `netenv.Nameservers()`: D-Bus (NetworkManager) or `/etc/resolv.conf` on
+/// Linux, the default interface's DNS servers on Windows. Reading only
+/// `/etc/resolv.conf` here left Windows with no system resolvers at all, so
+/// local network names and other names that only the network's own DNS
+/// server knows could not be resolved. Windows still has no interface source
+/// for `is_local_network`.
 #[derive(Debug, Default)]
 pub struct SystemEnvironment;
 
@@ -192,13 +212,7 @@ impl Environment for SystemEnvironment {
     }
 
     fn nameservers(&self) -> Vec<Nameserver> {
-        match std::fs::read_to_string("/etc/resolv.conf") {
-            Ok(content) => dedupe_nameservers(parse_resolv_conf(&content)),
-            Err(err) => {
-                tracing::warn!("resolver: could not read /etc/resolv.conf: {err}");
-                Vec::new()
-            }
-        }
+        nameservers_from_netenv(pm_netenv::nameservers())
     }
 
     fn is_local_network(&self, ip: IpAddr) -> bool {

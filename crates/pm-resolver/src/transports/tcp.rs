@@ -10,7 +10,7 @@ use hickory_proto::op::Message;
 use tokio::io::{
     split, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, ReadHalf, WriteHalf,
 };
-use tokio::net::TcpStream;
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::sync::{mpsc, oneshot, Notify};
 use tokio::time::timeout;
 use tokio_rustls::client::TlsStream;
@@ -246,10 +246,38 @@ impl TcpResolver {
 
     async fn dial(&self) -> Result<ActiveTcpConn, ResolveError> {
         let server_addr_str = &self.resolver.server_address;
-        let tcp_stream = timeout(self.connect_timeout, TcpStream::connect(server_addr_str))
-            .await
-            .map_err(|_| ResolveError::Timeout)?
-            .map_err(ResolveError::Io)?;
+        let tcp_stream = match server_addr_str.parse::<std::net::SocketAddr>() {
+            Ok(server_addr) => {
+                // Bind first so the local port is known, and report it before
+                // the first packet leaves (see `crate::local_port`). The
+                // authorization only has to cover that first packet.
+                let socket = if server_addr.is_ipv4() {
+                    TcpSocket::new_v4()
+                } else {
+                    TcpSocket::new_v6()
+                }
+                .map_err(ResolveError::Io)?;
+                let any: std::net::SocketAddr = if server_addr.is_ipv4() {
+                    (std::net::Ipv4Addr::UNSPECIFIED, 0).into()
+                } else {
+                    (std::net::Ipv6Addr::UNSPECIFIED, 0).into()
+                };
+                socket.bind(any).map_err(ResolveError::Io)?;
+                let local_port = socket.local_addr().map_err(ResolveError::Io)?.port();
+                let _authorized = crate::local_port::AuthorizedPort::new(
+                    crate::local_port::PROTOCOL_TCP,
+                    local_port,
+                );
+                timeout(self.connect_timeout, socket.connect(server_addr))
+                    .await
+                    .map_err(|_| ResolveError::Timeout)?
+                    .map_err(ResolveError::Io)?
+            }
+            Err(_) => timeout(self.connect_timeout, TcpStream::connect(server_addr_str))
+                .await
+                .map_err(|_| ResolveError::Timeout)?
+                .map_err(ResolveError::Io)?,
+        };
 
         let (reader, writer) = if self.is_tls {
             let connector = tokio_rustls::TlsConnector::from(self.tls_config()?);
