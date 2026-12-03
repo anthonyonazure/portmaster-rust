@@ -1214,8 +1214,7 @@ impl Service {
                     let geoip = Arc::clone(&update_geoip);
                     tokio::task::spawn_blocking(move || {
                         let _ = module.handle_resources_updated(|| {
-                            updater.update_check().map_err(|error| error.to_string())?;
-                            apply_intel_update(&updater, &lists, &geoip)
+                            check_then_apply_intel(&updater, &lists, &geoip)
                         });
                     });
                 }
@@ -1349,6 +1348,23 @@ impl Service {
             let geoip = Arc::clone(&self.geoip);
             let xray_geo = Arc::clone(&self.xray);
             tokio::spawn(async move {
+                // Like Go's initial tryListUpdate: apply the filter list files
+                // that are already on disk right away, without waiting for the
+                // first online check (which can fail while the network or the
+                // resolver is still starting).
+                {
+                    let updater = Arc::clone(&updater);
+                    let module = Arc::clone(&module);
+                    let lists = Arc::clone(&lists);
+                    let geoip = Arc::clone(&geoip);
+                    let initial = tokio::task::spawn_blocking(move || {
+                        module.try_update(|| apply_intel_update(&updater, &lists, &geoip))
+                    })
+                    .await;
+                    if let Ok(Err(error)) = initial {
+                        tracing::warn!(%error, "intel/filterlists: applying the local files failed");
+                    }
+                }
                 let start = tokio::time::Instant::now() + Duration::from_secs(15);
                 let mut interval = tokio::time::interval_at(
                     start,
@@ -1366,10 +1382,7 @@ impl Service {
                     let xray_geo = Arc::clone(&xray_geo);
                     let result = tokio::task::spawn_blocking(move || {
                         let res = module.handle_resources_updated(|| {
-                            updater
-                                .update_check()
-                                .map_err(|error| error.to_string())?;
-                            apply_intel_update(&updater, &lists, &geoip)
+                            check_then_apply_intel(&updater, &lists, &geoip)
                         });
                         xray_geo.maybe_update_geodata_if_due();
                         res
@@ -2107,10 +2120,7 @@ fn register_update_endpoints(
                     tracing::warn!(%error, "updates/binaries: update check failed");
                 }
                 let _ = module.handle_resources_updated(|| {
-                    intel_updater
-                        .update_check()
-                        .map_err(|error| error.to_string())?;
-                    apply_intel_update(&intel_updater, &lists, &geoip)
+                    check_then_apply_intel(&intel_updater, &lists, &geoip)
                 });
                 if let Some(xray) = xray_slot.get() {
                     xray.maybe_update_geodata_if_due();
@@ -2167,9 +2177,9 @@ fn register_update_endpoints(
                         tracing::warn!(%error, "updates/binaries: upgrade failed");
                     }
                     let _ = module.handle_resources_updated(|| {
-                        intel_updater
-                            .upgrade()
-                            .map_err(|error| error.to_string())?;
+                        if let Err(error) = intel_updater.upgrade() {
+                            tracing::warn!(%error, "intel: upgrade failed, applying the files on disk");
+                        }
                         apply_intel_update(&intel_updater, &lists, &geoip)
                     });
                     if let Some(xray) = xray_slot.get() {
@@ -2185,6 +2195,23 @@ fn register_update_endpoints(
     .map_err(|error| anyhow::anyhow!("register updates/apply: {error}"))?;
 
     Ok(())
+}
+
+/// Checks for new intel files, then applies the filter list files on disk.
+///
+/// A failed online check does not skip the apply: the files already on disk
+/// are still loaded, like Go, whose filter list update reads the local files.
+/// Skipping it left the lists unloaded until the next hourly check whenever
+/// the first check at startup failed.
+fn check_then_apply_intel(
+    updater: &pm_updates::Updater,
+    lists: &pm_intel::FilterLists,
+    geoip: &pm_geoip::GeoIp,
+) -> std::result::Result<(), String> {
+    if let Err(error) = updater.update_check() {
+        tracing::warn!(%error, "intel: update check failed, applying the files on disk");
+    }
+    apply_intel_update(updater, lists, geoip)
 }
 
 /// Applies the filter list files of the current intel index, like Go
@@ -2293,5 +2320,141 @@ async fn maintenance(databases: Arc<Databases>) {
         if let Err(error) = databases.maintain() {
             tracing::warn!(%error, "database vacuum failed");
         }
+    }
+}
+
+#[cfg(test)]
+mod intel_apply_tests {
+    use std::sync::Arc;
+
+    /// A network where every update server is unreachable, like the Windows
+    /// VM at startup ("No such host is known").
+    struct OfflineClient;
+
+    impl pm_updates::HttpClient for OfflineClient {
+        fn get(&self, url: &str) -> std::result::Result<Vec<u8>, String> {
+            Err(format!("No such host is known: {url}"))
+        }
+    }
+
+    fn encode_uvarint(mut value: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        loop {
+            let mut byte = (value & 0x7f) as u8;
+            value >>= 7;
+            if value > 0 {
+                byte |= 0x80;
+            }
+            out.push(byte);
+            if value == 0 {
+                return out;
+            }
+        }
+    }
+
+    /// Writes the intel files a previous run left on disk: the list index and
+    /// a base list blocking `tracker.example`.
+    fn write_intel_files(dir: &std::path::Path) {
+        let index = pm_intel::ListIndexFile {
+            version: "v2025.04.14".to_string(),
+            categories: vec![pm_intel::Category {
+                id: "TRAC".to_string(),
+                name: "Trackers".to_string(),
+                ..pm_intel::Category::default()
+            }],
+            sources: vec![pm_intel::Source {
+                id: "a".to_string(),
+                category: "TRAC".to_string(),
+                ..pm_intel::Source::default()
+            }],
+            ..pm_intel::ListIndexFile::default()
+        };
+        std::fs::write(
+            dir.join(pm_intel::LIST_INDEX_FILE),
+            pm_dsd::dump(&index, pm_dsd::format::JSON).expect("index dsd"),
+        )
+        .expect("write index");
+
+        let entry = pm_intel::ListEntry {
+            type_: "domain".to_string(),
+            entity: "tracker.example".to_string(),
+            whitelist: false,
+            resources: vec![pm_intel::EntryResource {
+                source_id: "a".to_string(),
+                resource_id: "r1".to_string(),
+            }],
+        };
+        let json = serde_json::to_vec(&entry).expect("entry json");
+        let mut data = vec![pm_dsd::format::LIST, pm_dsd::format::JSON];
+        data.extend(encode_uvarint(json.len() as u64));
+        data.extend(json);
+        std::fs::write(dir.join(pm_intel::BASE_LIST_FILE), data).expect("write list");
+    }
+
+    /// Regression (Azure Windows VM, December 2026): the first online update
+    /// check failed at startup, and because the filter list files were only
+    /// applied after a successful check, no filter list blocked anything until
+    /// the next hourly check, even though the files were already on disk. Go
+    /// applies the local files regardless.
+    #[test]
+    fn local_filter_lists_load_when_the_online_check_fails() {
+        let root = std::env::temp_dir().join(format!(
+            "pm-core-intel-offline-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .subsec_nanos()
+        ));
+        let bin = root.join("intel");
+        std::fs::create_dir_all(&bin).expect("create dir");
+        write_intel_files(&bin);
+
+        let config = pm_updates::UpdaterConfig {
+            name: "test".to_string(),
+            directory: bin.to_string_lossy().into_owned(),
+            download_directory: root.join("download").to_string_lossy().into_owned(),
+            purge_directory: root.join("purge").to_string_lossy().into_owned(),
+            index_file: "index.json".to_string(),
+            index_urls: vec!["https://updates.invalid/intel/index.json".to_string()],
+            auto_check: true,
+            auto_download: true,
+            auto_apply: true,
+            ..pm_updates::UpdaterConfig::default()
+        };
+        let updater = pm_updates::Updater::new(config, Arc::new(OfflineClient), "1.0.0", None, None)
+            .expect("create updater");
+        assert!(updater.update_check().is_err(), "premise: the online check fails");
+
+        let databases = Arc::new(pm_database::Databases::without_disk());
+        databases
+            .register_injected("cache", "Cache database")
+            .expect("register");
+        databases
+            .inject("cache", Box::new(pm_database::MemoryStorage::new()))
+            .expect("inject");
+        let lists = pm_intel::FilterLists::with_capacity(
+            pm_intel::cache_interface(&databases),
+            1000,
+            100,
+            10,
+            100,
+            100,
+        );
+        let geoip = pm_geoip::GeoIp::new();
+
+        let result = super::check_then_apply_intel(&updater, &lists, &geoip);
+
+        assert!(
+            lists.is_loaded(),
+            "filter list files on disk must be applied even when the online check fails (result: {result:?})"
+        );
+        assert_eq!(
+            lists.lookup_domain("tracker.example.").expect("lookup"),
+            vec!["a".to_string()]
+        );
+        assert!(result.is_ok(), "{result:?}");
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
