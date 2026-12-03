@@ -47,6 +47,11 @@ use tokio_util::sync::CancellationToken;
 
 /// True when the process is Xray itself, so its own proxy connections are not
 /// rerouted again (self-loop prevention).
+///
+/// Security: matches the program name exactly, the same names the Xray module
+/// is allowed to launch (`xray`, `xray-rust`). A substring match on the path
+/// let any program in a folder whose name contains "xray" skip the tunnel and
+/// leave directly, exposing the real address while the tunnel was on.
 fn is_xray_process(process: &Process) -> bool {
     let base = process
         .path
@@ -59,7 +64,6 @@ fn is_xray_process(process: &Process) -> bool {
             let name = name.strip_suffix(".exe").unwrap_or(*name);
             name.eq_ignore_ascii_case("xray") || name.eq_ignore_ascii_case("xray-rust")
         })
-        || process.path.to_ascii_lowercase().contains("xray")
 }
 
 /// Returns the fixed profile ID for special processes, like Go
@@ -623,11 +627,15 @@ impl CoreFirewallEnv {
     }
 
     /// Returns `(upstream_proxy_url, supports_udp)` for the local Xray inbound.
-    fn xray_upstream_proxy(&self) -> (String, bool) {
-        let port = self
-            .config
+    fn xray_inbound_port(&self) -> u16 {
+        // Clamped to 1..=65535, so the cast cannot truncate.
+        self.config
             .get_as_int("xray/inboundPort", 1080)()
-            .clamp(1, i64::from(u16::MAX));
+            .clamp(1, i64::from(u16::MAX)) as u16
+    }
+
+    fn xray_upstream_proxy(&self) -> (String, bool) {
+        let port = self.xray_inbound_port();
         let is_http = self
             .config
             .get_as_string("xray/inboundProtocol", "socks")()
@@ -643,6 +651,25 @@ impl CoreFirewallEnv {
 impl FirewallEnv for CoreFirewallEnv {
     fn own_pid(&self) -> i32 {
         self.own_pid
+    }
+
+    fn reserved_loopback_ports(&self) -> Vec<u16> {
+        // `spn/enable` is the "Xray connected" switch: the Xray module sets
+        // it once its child runs and the service watcher disconnects Xray
+        // when it turns off. Outside that, the ports stay free for programs
+        // such as an SSH tunnel on 1080.
+        if !self.config.get_as_bool("spn/enable", false)() {
+            return Vec::new();
+        }
+        let mut ports = vec![self.xray_inbound_port()];
+        let stats = self
+            .config
+            .get_as_int("xray/statsPort", 0)()
+            .clamp(0, i64::from(u16::MAX)) as u16;
+        if stats != 0 && stats != ports[0] {
+            ports.push(stats);
+        }
+        ports
     }
 
     fn is_my_ip(&self, ip: IpAddr) -> Result<bool, String> {
@@ -2242,6 +2269,36 @@ fn windows_verdict_loop(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn named_process(path: &str) -> Process {
+        let mut p = Process::empty("1-1");
+        p.path = path.to_string();
+        let base = path.rsplit(['/', '\\']).next().unwrap_or_default();
+        p.exec_name = base.to_string();
+        p.name = base.strip_suffix(".exe").unwrap_or(base).to_string();
+        p
+    }
+
+    /// Security regression: only Xray itself skips the tunnel, not every
+    /// program whose folder name happens to contain "xray".
+    #[test]
+    fn only_xray_itself_skips_the_tunnel() {
+        for path in [
+            r"C:\Program Files\Portmaster\xray\xray.exe",
+            r"C:\Program Files\v2rayN\bin\xray\Xray.exe",
+            "/usr/local/bin/xray-rust",
+        ] {
+            assert!(is_xray_process(&named_process(path)), "{path}");
+        }
+        for path in [
+            r"C:\Users\bob\Downloads\xray-tools\browser.exe",
+            r"C:\Program Files\NoXRayScan\scanner.exe",
+            "/home/bob/xray/curl",
+            r"C:\Tools\xrayhelper.exe",
+        ] {
+            assert!(!is_xray_process(&named_process(path)), "{path}");
+        }
+    }
 
     /// Security regression: on Windows a packet without a decision is
     /// dropped (fail closed), not accepted.

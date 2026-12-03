@@ -82,6 +82,7 @@ struct TestEnv {
     prompts: Cell<u32>,
     bypass_reports: Cell<u32>,
     loaded_profiles: RefCell<Vec<String>>,
+    reserved: Vec<u16>,
 }
 
 impl Default for TestEnv {
@@ -100,6 +101,7 @@ impl Default for TestEnv {
             prompts: Cell::new(0),
             bypass_reports: Cell::new(0),
             loaded_profiles: RefCell::new(Vec::new()),
+            reserved: Vec::new(),
         }
     }
 }
@@ -144,6 +146,9 @@ impl FirewallEnv for TestEnv {
     }
     fn prompt(&self, _conn: &mut Connection) {
         self.prompts.set(self.prompts.get() + 1);
+    }
+    fn reserved_loopback_ports(&self) -> Vec<u16> {
+        self.reserved.clone()
     }
 }
 
@@ -303,6 +308,72 @@ fn portmaster_connection() {
     c.process = Some(Arc::new(process(env.own_pid)));
     c.inbound = true;
     assert!(!check_portmaster_connection(&mut c, &p, &env, &mut Decision::default()));
+}
+
+#[test]
+fn reserved_loopback_port_is_portmaster_only() {
+    let fx = fx();
+    let p = fx.profile(json!({}));
+    let mut env = TestEnv::default();
+
+    // Nothing reserved (Xray off): localhost:1080 is an ordinary connection.
+    let mut c = fx.conn("", Some("127.0.0.1"), 1080);
+    assert!(!check_reserved_loopback_port(&mut c, &p, &env, &mut Decision::default()));
+
+    env.reserved = vec![1080, 10085];
+    for (ip, port) in [("127.0.0.1", 1080), ("127.0.0.1", 10085), ("::1", 1080)] {
+        let mut c = fx.conn("", Some(ip), port);
+        assert!(check_reserved_loopback_port(&mut c, &p, &env, &mut Decision::default()));
+        assert_eq!(
+            state(&c),
+            (
+                Verdict::Block,
+                "local port reserved for Portmaster's Xray tunnel".into(),
+                "".into()
+            )
+        );
+    }
+
+    // Other ports, other hosts and inbound connections are not affected.
+    for (ip, port, inbound) in [
+        ("127.0.0.1", 8080, false),
+        ("192.168.1.10", 1080, false),
+        ("8.8.8.8", 1080, false),
+        ("127.0.0.1", 1080, true),
+    ] {
+        let mut c = fx.conn("", Some(ip), port);
+        c.inbound = inbound;
+        assert!(!check_reserved_loopback_port(&mut c, &p, &env, &mut Decision::default()));
+    }
+}
+
+#[test]
+fn reserved_loopback_port_overrides_rules_but_not_portmaster() {
+    let fx = fx();
+    let mut env = TestEnv::default();
+    env.reserved = vec![1080];
+
+    // An app blocked from the Internet, or one with an "allow everything"
+    // rule, still cannot use the tunnel's local inbound.
+    for config in [
+        json!({"filter": {"blockInternet": true}}),
+        json!({"filter": {"endpoints": ["+ *"]}}),
+        json!({}),
+    ] {
+        let p = fx.profile(config);
+        let mut c = fx.conn("", Some("127.0.0.1"), 1080);
+        decide_on_connection(&mut c, Some(&p), &env);
+        assert_eq!(c.verdict, Verdict::Block);
+        assert_eq!(c.reason.msg, "local port reserved for Portmaster's Xray tunnel");
+    }
+
+    // Portmaster's own proxy hands traffic to Xray through the same port.
+    let p = fx.profile(json!({}));
+    let mut c = fx.conn("", Some("127.0.0.1"), 1080);
+    c.process = Some(Arc::new(process(env.own_pid)));
+    decide_on_connection(&mut c, Some(&p), &env);
+    assert_eq!(c.verdict, Verdict::Accept);
+    assert_eq!(c.reason.msg, "connection by Portmaster");
 }
 
 #[test]
@@ -976,9 +1047,10 @@ fn auto_permit_related() {
 
 #[test]
 fn decider_order_is_fixed() {
-    assert_eq!(DEFAULT_DECIDERS.len(), 13);
-    let expected: [Decider; 13] = [
+    assert_eq!(DEFAULT_DECIDERS.len(), 14);
+    let expected: [Decider; 14] = [
         check_portmaster_connection,
+        check_reserved_loopback_port,
         check_if_broadcast_reply,
         check_connection_type,
         check_connection_scope,

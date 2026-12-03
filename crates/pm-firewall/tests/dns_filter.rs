@@ -604,3 +604,37 @@ fn binary_specific_domain_permit_keeps_dns_records_despite_block_internet() {
     assert!(out_unid.filtered);
     assert_eq!(conn_unid.lock().unwrap().verdict, Verdict::Block);
 }
+
+/// Security regression: alias (CNAME) names are normalized to lower case, so
+/// mixed-case aliases cannot slip past lower-case filter lists and rules.
+#[tokio::test]
+async fn mixed_case_cnames_are_normalized() {
+    // `Name::from_str` runs IDNA processing, which lower-cases ASCII, so the
+    // other helpers cannot express this case. A response parsed from the
+    // wire keeps the letter case the DNS server sent; `from_ascii` does too.
+    let target = Name::from_ascii("CDN.Tracker.EXAMPLE.net.").unwrap();
+    assert_eq!(target.to_string(), "CDN.Tracker.EXAMPLE.net.");
+
+    let fx = fx(permit());
+    let conn = dns_conn(&fx, "www.example.com.");
+    let q = Query::new("www.example.com.", RecordType::A);
+    let rr = response(
+        "www.example.com.",
+        IpScope::Global,
+        vec![
+            Record::from_rdata(
+                Name::from_ascii("www.example.com.").unwrap(),
+                17,
+                RData::CNAME(CNAME(target.clone())),
+            ),
+            Record::from_rdata(target, 17, RData::A(A(Ipv4Addr::new(93, 184, 216, 34)))),
+        ],
+    );
+    let (out, _) = fx.hook.filter_resolved_dns(&conn, &q, rr).await;
+    let out = out.unwrap();
+    fx.hook.update_ips_and_cnames(&q, &out, &conn);
+    assert_eq!(
+        conn.lock().unwrap().entity.as_ref().unwrap().cname,
+        ["cdn.tracker.example.net."]
+    );
+}

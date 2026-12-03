@@ -362,6 +362,19 @@ pub fn endpoint_rule(
         .map(|ip| ip.to_string())
         .ok_or_else(|| "entity has no IP".to_string())?;
 
+    // Security: the domain is pasted into the rule text, where `*` means a
+    // wildcard and whitespace or `#` change how the rule is read. Names under
+    // `.local.` (DNS-SD) may contain such characters, so a crafted lookup
+    // could turn "allow this domain" into a wildcard rule. Only plain domain
+    // names are saved as domain rules.
+    let domain_action = matches!(
+        action,
+        ALLOW_DOMAIN_ALL | ALLOW_DOMAIN_DISTINCT | BLOCK_DOMAIN_ALL | BLOCK_DOMAIN_DISTINCT
+    );
+    if domain_action && !is_plain_domain(domain) {
+        return Err(format!("refusing to create a rule for unusual domain name {domain:?}"));
+    }
+
     Ok(match action {
         ALLOW_DOMAIN_ALL => (format!("+ .{domain}"), false),
         ALLOW_DOMAIN_DISTINCT => (format!("+ {domain}"), false),
@@ -373,6 +386,16 @@ pub fn endpoint_rule(
         BLOCK_SERVING_IP => (format!("- {ip}"), true),
         other => return Err(format!("unknown prompt response: {other}")),
     })
+}
+
+/// Whether `domain` consists only of letters, digits, `.`, `-` and `_`, and
+/// does not start with a dot.
+pub fn is_plain_domain(domain: &str) -> bool {
+    !domain.is_empty()
+        && !domain.starts_with('.')
+        && domain
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
 }
 
 /// Returns the current time in Unix seconds.
