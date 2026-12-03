@@ -271,3 +271,54 @@ fn unloaded_lists_are_rebuilt_even_when_the_cache_version_is_current() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Builds the filter lists from Safing's released files and looks up well
+/// known trackers, the way the firewall does (the name, then each parent).
+/// Opt-in because it needs the downloaded files: put `index.dsd`,
+/// `base.dsdl`, `intermediate.dsdl` and `urgent.dsdl` in a folder and run
+/// `PM_REAL_INTEL_DIR=<folder> cargo test -p pm-intel --test filterlist_flow -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs Safing's released intel files in PM_REAL_INTEL_DIR"]
+fn released_files_build_lists_that_block_known_trackers() {
+    let dir = std::path::PathBuf::from(std::env::var("PM_REAL_INTEL_DIR").expect("PM_REAL_INTEL_DIR"));
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let files = vec![
+        artifact(BASE_LIST_FILE, &path("base.dsdl"), "1.0.0"),
+        artifact(pm_intel::INTERMEDIATE_LIST_FILE, &path("intermediate.dsdl"), "1.0.0"),
+        artifact(URGENT_LIST_FILE, &path("urgent.dsdl"), "1.0.0"),
+    ];
+    let lists = FilterLists::new(cache());
+    let started = std::time::Instant::now();
+    update_filter_lists(&lists, lists.cache(), &dir.join("index.dsd"), "2026.10.30", files, now())
+        .expect("the released files must be processed")
+        .expect("the released files must be applied");
+    println!("lists built in {:?}", started.elapsed());
+    assert!(lists.is_loaded());
+
+    let trackers = [
+        "www.google-analytics.com.",
+        "static.hotjar.com.",
+        "secure-us.imrworldwide.com.",
+        "ads.yahoo.com.",
+        "www.googletagmanager.com.",
+        "pagead2.googlesyndication.com.",
+        "stats.g.doubleclick.net.",
+        "connect.facebook.net.",
+        "bat.bing.com.",
+        "analytics.tiktok.com.",
+    ];
+    let mut blocked = 0;
+    for tracker in trackers {
+        let labels: Vec<&str> = tracker.trim_end_matches('.').split('.').collect();
+        let hit = (0..labels.len().saturating_sub(1)).find_map(|start| {
+            let candidate = format!("{}.", labels[start..].join("."));
+            let sources = lists.lookup_domain(&candidate).expect("lookup");
+            (!sources.is_empty()).then(|| format!("{candidate} in {}", sources.join(",")))
+        });
+        println!("{tracker}: {}", hit.as_deref().unwrap_or("not listed"));
+        if hit.is_some() {
+            blocked += 1;
+        }
+    }
+    assert!(blocked >= 5, "only {blocked} of {} known trackers are listed", trackers.len());
+}
