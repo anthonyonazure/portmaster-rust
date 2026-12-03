@@ -399,6 +399,11 @@ impl Service {
 
         let profile_changes = config.subscribe_changes();
         let profile_config = Arc::new(pm_profile::GlobalProfileConfig::new(&config));
+        install_filter_list_resolver(
+            &profile_config,
+            Arc::clone(&filter_lists),
+            Arc::clone(&intel_updater),
+        );
         if let Err(error) = profile_config.refresh() {
             tracing::warn!(%error, "profile: some global settings are invalid");
         }
@@ -1347,6 +1352,7 @@ impl Service {
             let lists = Arc::clone(&self.filter_lists);
             let geoip = Arc::clone(&self.geoip);
             let xray_geo = Arc::clone(&self.xray);
+            let profile_config = Arc::clone(&self.profile_config);
             tokio::spawn(async move {
                 // Like Go's initial tryListUpdate: apply the filter list files
                 // that are already on disk right away, without waiting for the
@@ -1364,6 +1370,7 @@ impl Service {
                     if let Ok(Err(error)) = initial {
                         tracing::warn!(%error, "intel/filterlists: applying the local files failed");
                     }
+                    refresh_filter_list_settings(&profile_config);
                 }
                 let start = tokio::time::Instant::now() + Duration::from_secs(15);
                 let mut interval = tokio::time::interval_at(
@@ -1388,6 +1395,7 @@ impl Service {
                         res
                     })
                     .await;
+                    refresh_filter_list_settings(&profile_config);
                     match result {
                         Ok(Ok(())) => {}
                         Ok(Err(error)) => {
@@ -2197,6 +2205,54 @@ fn register_update_endpoints(
     Ok(())
 }
 
+/// Makes the global settings translate the configured filter list IDs
+/// (categories such as `TRAC`, or single sources) into the list source IDs
+/// that list entries carry, like Go `filterlists.ResolveListIDs`. Without it
+/// the configured categories were compared with source IDs directly, never
+/// matched, and no filter list blocked anything.
+fn install_filter_list_resolver(
+    profile_config: &pm_profile::GlobalProfileConfig,
+    lists: Arc<pm_intel::FilterLists>,
+    updater: Arc<pm_updates::Updater>,
+) {
+    profile_config.set_list_resolver(Box::new(move |ids| {
+        resolve_filter_list_ids(&lists, &updater, ids)
+    }));
+}
+
+/// Resolves filter list IDs through the list index in the cache. When the
+/// index is not cached yet, it is loaded from the intel files on disk first,
+/// like Go `ResolveListIDs` calling `updateListIndex`.
+fn resolve_filter_list_ids(
+    lists: &pm_intel::FilterLists,
+    updater: &pm_updates::Updater,
+    ids: &[String],
+) -> std::result::Result<Vec<String>, String> {
+    let cache = lists.cache();
+    if let Some(resolved) =
+        pm_intel::resolve_list_ids(cache, ids).map_err(|error| error.to_string())?
+    {
+        return Ok(resolved);
+    }
+    let index_file = updater
+        .get_file(pm_intel::LIST_INDEX_FILE)
+        .map_err(|error| format!("list index not found: {error}"))?;
+    pm_intel::update_list_index(cache, index_file.path(), &index_file.version)
+        .map_err(|error| error.to_string())?;
+    pm_intel::resolve_list_ids(cache, ids)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "filter list index is not available yet".to_string())
+}
+
+/// Re-resolves the configured filter lists after an intel update, so a list
+/// index that arrived after the settings were read takes effect. Go retries a
+/// failed global settings update every 15 seconds for the same reason.
+fn refresh_filter_list_settings(profile_config: &pm_profile::GlobalProfileConfig) {
+    if let Err(error) = profile_config.refresh() {
+        tracing::warn!(%error, "profile: filter list settings could not be resolved yet");
+    }
+}
+
 /// Checks for new intel files, then applies the filter list files on disk.
 ///
 /// A failed online check does not skip the apply: the files already on disk
@@ -2454,6 +2510,66 @@ mod intel_apply_tests {
             vec!["a".to_string()]
         );
         assert!(result.is_ok(), "{result:?}");
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Regression (Azure Windows VM, December 2026): the settings name
+    /// categories (default `TRAC`, `MAL`, `BAD`, `UNBREAK`) while list entries
+    /// carry source IDs. The core never installed the translation, so the
+    /// categories were compared with source IDs, nothing matched, and the
+    /// tracker test blocked 0 of 10. The index is also not cached yet here, so
+    /// this covers loading it from the intel files on disk, like Go.
+    #[test]
+    fn configured_categories_resolve_to_the_sources_that_block() {
+        let root = std::env::temp_dir().join(format!(
+            "pm-core-intel-resolve-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .subsec_nanos()
+        ));
+        let bin = root.join("intel");
+        std::fs::create_dir_all(&bin).expect("create dir");
+        write_intel_files(&bin);
+        let updater = pm_updates::Updater::new(
+            pm_updates::UpdaterConfig {
+                name: "test".to_string(),
+                directory: bin.to_string_lossy().into_owned(),
+                download_directory: root.join("download").to_string_lossy().into_owned(),
+                purge_directory: root.join("purge").to_string_lossy().into_owned(),
+                index_file: "index.json".to_string(),
+                ..pm_updates::UpdaterConfig::default()
+            },
+            Arc::new(OfflineClient),
+            "1.0.0",
+            None,
+            None,
+        )
+        .expect("create updater");
+
+        let databases = Arc::new(pm_database::Databases::without_disk());
+        databases
+            .register_injected("cache", "Cache database")
+            .expect("register");
+        databases
+            .inject("cache", Box::new(pm_database::MemoryStorage::new()))
+            .expect("inject");
+        let lists = Arc::new(pm_intel::FilterLists::new(pm_intel::cache_interface(&databases)));
+
+        let config = pm_config::Config::new();
+        pm_profile::options::register_options(&config).expect("register options");
+        let profile_config = pm_profile::GlobalProfileConfig::new(&config);
+        super::install_filter_list_resolver(&profile_config, lists, Arc::new(updater));
+        let refreshed = profile_config.refresh();
+
+        let resolved = profile_config.filter_lists();
+        assert!(
+            resolved.contains(&"a".to_string()),
+            "the default categories must resolve to the sources that list entries carry, got {resolved:?} (refresh: {refreshed:?})"
+        );
+        assert!(!resolved.contains(&"TRAC".to_string()), "{resolved:?}");
 
         let _ = std::fs::remove_dir_all(&root);
     }
