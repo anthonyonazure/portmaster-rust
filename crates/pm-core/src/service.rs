@@ -143,18 +143,7 @@ impl Service {
 
         // Databases: the same two the Go core registers.
         let databases = Arc::new(Databases::new(&databases_dir)?);
-        for (name, description) in [
-            ("core", "Holds core data, such as settings and profiles"),
-            ("cache", "Cached data, such as Intelligence and DNS Records"),
-        ] {
-            databases.register(DatabaseInfo {
-                name: name.to_string(),
-                description: description.to_string(),
-                storage_type: "sqlite".to_string(),
-                shadow_delete: false,
-            })?;
-            databases.controller(name)?;
-        }
+        register_databases(&databases)?;
 
         // Data migrations, like Go `service/profile` runs at startup.
         let migration_db = pm_migration::internal_interface(&databases);
@@ -883,21 +872,22 @@ impl Service {
                             && config_watcher.get_as_bool("spn/enable", false)()
                         {
                             stable_since = None;
-                            recovery_failures += 1;
-                            if recovery_failures > 3 {
-                                tracing::warn!("Xray keeps dying; disabling spn/enable");
+                            recovery_failures = recovery_failures.saturating_add(1);
+                            let step = xray_recovery_step(recovery_failures);
+                            if step.notify {
+                                // The tunnel stays switched on: the firewall keeps
+                                // blocking traffic meant for it while it is down.
+                                // Switching it off here let that traffic leave
+                                // with the real address. Only the user switches
+                                // the tunnel off.
+                                tracing::warn!("Xray keeps failing; the tunnel stays on and traffic for it is blocked until it reconnects or is switched off");
                                 notifications_watcher.notify(pm_notifications::Notification::warning(
                                     "xray:connect-failed",
-                                    "Xray VPN отключён",
-                                    "Процесс Xray завершился с ошибкой. Проверьте выбранный сервер и бинарник Xray.",
+                                    "Туннель Xray не подключается",
+                                    "Процесс Xray снова и снова завершается с ошибкой. Трафик, который должен идти через туннель, заблокирован, пока туннель не переподключится или вы его не отключите. Проверьте выбранный сервер и бинарник Xray.",
                                 ));
-                                let _ = config_watcher.set_config_option(
-                                    "spn/enable",
-                                    serde_json::Value::Bool(false),
-                                );
-                                last_state = false;
-                                recovery_failures = 0;
-                            } else {
+                            }
+                            if step.retry {
                                 tracing::warn!(recovery_failures, "xray process is not running while spn/enable is true; reconnecting");
                                 match xray_watcher.connect_last() {
                                     Ok(status) if status.connected => {
@@ -960,26 +950,25 @@ impl Service {
                                         recovery_failures = 0;
                                         last_rules = xray_watcher.routing_rules();
                                     }
+                                    // A failed connect leaves the tunnel switched
+                                    // on: its traffic stays blocked and the health
+                                    // check keeps retrying. Switching it off here
+                                    // sent that traffic out with the real address.
                                     Ok(status) => {
-                                        tracing::warn!(?status.state, "Xray did not stay connected");
+                                        tracing::warn!(?status.state, "Xray did not stay connected; the tunnel stays on and its traffic is blocked until it connects or is switched off");
                                         notifications_watcher.notify(pm_notifications::Notification::warning(
                                             "xray:connect-failed",
                                             "Не удалось подключить Xray VPN",
-                                            "Процесс Xray не запустился. Проверьте сервер или переустановите Xray.",
+                                            "Процесс Xray не запустился. Трафик для туннеля заблокирован, пока туннель не подключится или вы его не отключите. Проверьте сервер или переустановите Xray.",
                                         ));
-                                        let _ = config_watcher.set_config_option(
-                                            "spn/enable",
-                                            serde_json::Value::Bool(false),
-                                        );
                                     }
                                     Err(err) => {
-                                        tracing::warn!(%err, "failed to connect Xray on spn/enable=true");
+                                        tracing::warn!(%err, "failed to connect Xray on spn/enable=true; the tunnel stays on and its traffic is blocked until it connects or is switched off");
                                         notifications_watcher.notify(pm_notifications::Notification::warning(
                                             "xray:connect-failed",
                                             "Не удалось подключить Xray VPN",
                                             &err.to_string(),
                                         ));
-                                        let _ = config_watcher.set_config_option("spn/enable", serde_json::Value::Bool(false));
                                     }
                                 }
                             } else if !desired && xray_watcher.is_connected() {
@@ -2205,6 +2194,55 @@ fn register_update_endpoints(
     Ok(())
 }
 
+/// Folder (under the databases directory) of this core's cache database.
+///
+/// Safing's official core keeps its cache in `databases/cache`. Both cores
+/// can open that file, but neither works on the other's saved filter lists:
+/// each sees a current cache version and skips the rebuild (Azure Windows VM,
+/// December 2026: 3 of 10 trackers blocked in both directions until the cache
+/// was deleted). Keeping this core's cache in its own folder means a swap
+/// builds a fresh cache and a rollback finds Safing's untouched. The database
+/// is still named "cache", so record keys and the API stay the same.
+const CACHE_LOCATION_FOLDER: &str = "cache-rust";
+
+/// Registers and opens the "core" and "cache" databases, like the Go core.
+fn register_databases(databases: &Databases) -> anyhow::Result<()> {
+    databases.set_location_folder("cache", CACHE_LOCATION_FOLDER)?;
+    for (name, description) in [
+        ("core", "Holds core data, such as settings and profiles"),
+        ("cache", "Cached data, such as Intelligence and DNS Records"),
+    ] {
+        databases.register(DatabaseInfo {
+            name: name.to_string(),
+            description: description.to_string(),
+            storage_type: "sqlite".to_string(),
+            shadow_delete: false,
+        })?;
+        databases.controller(name)?;
+    }
+    Ok(())
+}
+
+/// What the Xray watcher does after `failures` consecutive health checks
+/// without a running Xray process while the tunnel is switched on.
+#[derive(Debug, PartialEq, Eq)]
+struct XrayRecoveryStep {
+    /// Try to reconnect now.
+    retry: bool,
+    /// Tell the user that the tunnel keeps failing (once per failure streak).
+    notify: bool,
+}
+
+/// The watcher retries on each of the first three checks (5 seconds apart),
+/// then once a minute, and never gives up: giving up used to switch the
+/// tunnel off, which let traffic meant for it leave with the real address.
+fn xray_recovery_step(failures: u32) -> XrayRecoveryStep {
+    XrayRecoveryStep {
+        retry: failures <= 3 || failures % 12 == 0,
+        notify: failures == 4,
+    }
+}
+
 /// Makes the global settings translate the configured filter list IDs
 /// (categories such as `TRAC`, or single sources) into the list source IDs
 /// that list entries carry, like Go `filterlists.ResolveListIDs`. Without it
@@ -2512,6 +2550,62 @@ mod intel_apply_tests {
         assert!(result.is_ok(), "{result:?}");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Regression (Azure Windows VM, December 2026): this core and Safing's
+    /// official core shared `databases/cache`, and neither worked on the
+    /// other's saved filter lists (3 of 10 trackers blocked either way). This
+    /// core's cache now lives in its own folder and Safing's is not touched.
+    #[test]
+    fn the_cache_lives_apart_from_the_official_cores_cache() {
+        let root = std::env::temp_dir().join(format!(
+            "pm-core-db-folders-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .subsec_nanos()
+        ));
+        // The official core's cache folder, as it left it.
+        let official = root.join("cache").join("sqlite");
+        std::fs::create_dir_all(&official).expect("create official folder");
+        std::fs::write(official.join("official-core.marker"), b"x").expect("write marker");
+
+        let databases = pm_database::Databases::new(&root).expect("databases");
+        super::register_databases(&databases).expect("register databases");
+
+        let official_files: Vec<String> = std::fs::read_dir(&official)
+            .expect("read official folder")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            official_files,
+            vec!["official-core.marker".to_string()],
+            "the official core's cache folder must stay untouched"
+        );
+        assert!(root.join("cache-rust").join("sqlite").join("db.sqlite").is_file());
+        // Settings and profiles stay shared with the official core.
+        assert!(root.join("core").join("sqlite").join("db.sqlite").is_file());
+        // A location can not move once the database is open.
+        assert!(databases.set_location_folder("cache", "elsewhere").is_err());
+
+        drop(databases);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Regression (Azure Windows VM, December 2026): the watcher used to
+    /// switch the tunnel off after four failed restarts, so traffic meant for
+    /// the tunnel left with the real address. It now keeps retrying and tells
+    /// the user once.
+    #[test]
+    fn xray_watcher_never_gives_up_on_a_tunnel_that_is_on() {
+        let step = super::xray_recovery_step;
+        assert!((1..=3).all(|failures| step(failures).retry), "the first three checks retry");
+        assert_eq!((1..=48).filter(|failures| step(*failures).notify).count(), 1, "one notification");
+        assert!(step(4).notify);
+        let later: Vec<u32> = (4..=48).filter(|failures| step(*failures).retry).collect();
+        assert_eq!(later, vec![12, 24, 36, 48], "then once a minute, without end");
+        assert!(step(1200).retry);
     }
 
     /// Regression (Azure Windows VM, December 2026): the settings name

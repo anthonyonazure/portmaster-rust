@@ -63,6 +63,9 @@ pub struct Databases {
     root: Option<PathBuf>,
     registry: RwLock<HashMap<String, DatabaseInfo>>,
     controllers: RwLock<HashMap<String, Arc<Controller>>>,
+    /// Folder names under `root` that replace a database's name in its
+    /// storage location; see [`Databases::set_location_folder`].
+    location_folders: RwLock<HashMap<String, String>>,
     shutting_down: Arc<AtomicBool>,
     next_id: Arc<AtomicU64>,
 }
@@ -152,9 +155,35 @@ impl Databases {
             root: None,
             registry: RwLock::new(HashMap::new()),
             controllers: RwLock::new(HashMap::new()),
+            location_folders: RwLock::new(HashMap::new()),
             shutting_down: Arc::new(AtomicBool::new(false)),
             next_id: Arc::new(AtomicU64::new(1)),
         }
+    }
+
+    /// Stores the database `name` under `<root>/<folder>/<storage type>`
+    /// instead of `<root>/<name>/<storage type>`. Records keep their keys
+    /// (`name:...`); only the files move. Must be set before the database is
+    /// first opened.
+    pub fn set_location_folder(&self, name: &str, folder: &str) -> Result<()> {
+        if !valid_name(folder) {
+            return Err(Error::InvalidName(folder.to_string()));
+        }
+        if self
+            .controllers
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .contains_key(name)
+        {
+            return Err(Error::Other(format!(
+                "database {name} is already open; its location can no longer change"
+            )));
+        }
+        self.location_folders
+            .write()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(name.to_string(), folder.to_string());
+        Ok(())
     }
 
     /// Registers a database; existing registrations only update the
@@ -359,7 +388,14 @@ impl Databases {
             .root
             .as_ref()
             .ok_or_else(|| Error::Other("database has no storage location".to_string()))?;
-        let location = root.join(name).join(storage_type);
+        let folder = self
+            .location_folders
+            .read()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string());
+        let location = root.join(folder).join(storage_type);
         ensure_directory(&location)?;
         Ok(location)
     }

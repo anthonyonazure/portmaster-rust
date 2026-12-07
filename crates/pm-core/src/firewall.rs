@@ -114,7 +114,29 @@ fn special_profile_id_for(process: &Process) -> Option<&'static str> {
     if RESOLVER_PATHS.contains(&process.path.as_str()) {
         return Some(SYSTEM_RESOLVER_PROFILE_ID);
     }
+    // The Windows DNS Client service, from the same Go function. Without it,
+    // its lookups were handled as those of an ordinary program: filter lists
+    // blocked them at the lookup, and the answers were filed under svchost's
+    // own profile, where no connection looks, so connections had no domain.
+    if is_windows_dns_client(process) {
+        return Some(SYSTEM_RESOLVER_PROFILE_ID);
+    }
     None
+}
+
+/// Whether the process is the Windows DNS Client service, like Go: the
+/// System32 `svchost.exe` hosting the "Dnscache" service, recognised by its
+/// service tag or, if that lookup failed, by its `-s Dnscache` argument.
+fn is_windows_dns_client(process: &Process) -> bool {
+    process
+        .path
+        .to_ascii_lowercase()
+        .ends_with(r":\windows\system32\svchost.exe")
+        && (process
+            .tags
+            .iter()
+            .any(|tag| tag.key == "svchost" && tag.value == "Dnscache")
+            || process.cmd_line.contains("-s Dnscache"))
 }
 
 /// Builds a stable, tag-fingerprint-based profile for packaged apps and
@@ -2301,6 +2323,37 @@ mod tests {
         p.exec_name = base.to_string();
         p.name = base.strip_suffix(".exe").unwrap_or(base).to_string();
         p
+    }
+
+    /// Regression (Azure Windows VM, December 2026): the Windows DNS Client
+    /// service must get the system resolver profile, like Go. Without it,
+    /// connections carried no domain (0 of 33) and name based rules on
+    /// connections, such as a tunnel exception, never matched.
+    #[test]
+    fn windows_dns_client_gets_the_system_resolver_profile() {
+        let tag = |value: &str| pm_process::Tag {
+            key: "svchost".to_string(),
+            value: value.to_string(),
+        };
+
+        let mut by_tag = named_process(r"C:\Windows\System32\svchost.exe");
+        by_tag.tags.push(tag("Dnscache"));
+        assert_eq!(special_profile_id_for(&by_tag), Some(SYSTEM_RESOLVER_PROFILE_ID));
+
+        let mut by_argument = named_process(r"C:\Windows\system32\svchost.exe");
+        by_argument.cmd_line =
+            r"C:\Windows\system32\svchost.exe -k NetworkService -p -s Dnscache".to_string();
+        assert_eq!(special_profile_id_for(&by_argument), Some(SYSTEM_RESOLVER_PROFILE_ID));
+
+        // Other services in svchost, and copies of svchost elsewhere, are not.
+        let mut other_service = named_process(r"C:\Windows\System32\svchost.exe");
+        other_service.tags.push(tag("BITS"));
+        assert_eq!(special_profile_id_for(&other_service), None);
+
+        let mut impostor = named_process(r"C:\Users\bob\Downloads\svchost.exe");
+        impostor.tags.push(tag("Dnscache"));
+        impostor.cmd_line = "svchost.exe -s Dnscache".to_string();
+        assert_eq!(special_profile_id_for(&impostor), None);
     }
 
     /// The resolver's port reports reach the firewall's pre-authenticated
