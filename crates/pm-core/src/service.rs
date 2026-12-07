@@ -143,18 +143,7 @@ impl Service {
 
         // Databases: the same two the Go core registers.
         let databases = Arc::new(Databases::new(&databases_dir)?);
-        for (name, description) in [
-            ("core", "Holds core data, such as settings and profiles"),
-            ("cache", "Cached data, such as Intelligence and DNS Records"),
-        ] {
-            databases.register(DatabaseInfo {
-                name: name.to_string(),
-                description: description.to_string(),
-                storage_type: "sqlite".to_string(),
-                shadow_delete: false,
-            })?;
-            databases.controller(name)?;
-        }
+        register_databases(&databases)?;
 
         // Data migrations, like Go `service/profile` runs at startup.
         let migration_db = pm_migration::internal_interface(&databases);
@@ -2206,6 +2195,35 @@ fn register_update_endpoints(
     Ok(())
 }
 
+/// Folder (under the databases directory) of this core's cache database.
+///
+/// Safing's official core keeps its cache in `databases/cache`. Both cores
+/// can open that file, but neither works on the other's saved filter lists:
+/// each sees a current cache version and skips the rebuild (Azure Windows VM,
+/// December 2026: 3 of 10 trackers blocked in both directions until the cache
+/// was deleted). Keeping this core's cache in its own folder means a swap
+/// builds a fresh cache and a rollback finds Safing's untouched. The database
+/// is still named "cache", so record keys and the API stay the same.
+const CACHE_LOCATION_FOLDER: &str = "cache-rust";
+
+/// Registers and opens the "core" and "cache" databases, like the Go core.
+fn register_databases(databases: &Databases) -> anyhow::Result<()> {
+    databases.set_location_folder("cache", CACHE_LOCATION_FOLDER)?;
+    for (name, description) in [
+        ("core", "Holds core data, such as settings and profiles"),
+        ("cache", "Cached data, such as Intelligence and DNS Records"),
+    ] {
+        databases.register(DatabaseInfo {
+            name: name.to_string(),
+            description: description.to_string(),
+            storage_type: "sqlite".to_string(),
+            shadow_delete: false,
+        })?;
+        databases.controller(name)?;
+    }
+    Ok(())
+}
+
 /// What the Xray watcher does after `failures` consecutive health checks
 /// without a running Xray process while the tunnel is switched on.
 #[derive(Debug, PartialEq, Eq)]
@@ -2532,6 +2550,47 @@ mod intel_apply_tests {
         );
         assert!(result.is_ok(), "{result:?}");
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Regression (Azure Windows VM, December 2026): this core and Safing's
+    /// official core shared `databases/cache`, and neither worked on the
+    /// other's saved filter lists (3 of 10 trackers blocked either way). This
+    /// core's cache now lives in its own folder and Safing's is not touched.
+    #[test]
+    fn the_cache_lives_apart_from_the_official_cores_cache() {
+        let root = std::env::temp_dir().join(format!(
+            "pm-core-db-folders-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("time")
+                .subsec_nanos()
+        ));
+        // The official core's cache folder, as it left it.
+        let official = root.join("cache").join("sqlite");
+        std::fs::create_dir_all(&official).expect("create official folder");
+        std::fs::write(official.join("official-core.marker"), b"x").expect("write marker");
+
+        let databases = pm_database::Databases::new(&root).expect("databases");
+        super::register_databases(&databases).expect("register databases");
+
+        let official_files: Vec<String> = std::fs::read_dir(&official)
+            .expect("read official folder")
+            .map(|entry| entry.expect("entry").file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(
+            official_files,
+            vec!["official-core.marker".to_string()],
+            "the official core's cache folder must stay untouched"
+        );
+        assert!(root.join("cache-rust").join("sqlite").join("db.sqlite").is_file());
+        // Settings and profiles stay shared with the official core.
+        assert!(root.join("core").join("sqlite").join("db.sqlite").is_file());
+        // A location can not move once the database is open.
+        assert!(databases.set_location_folder("cache", "elsewhere").is_err());
+
+        drop(databases);
         let _ = std::fs::remove_dir_all(&root);
     }
 
