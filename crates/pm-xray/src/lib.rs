@@ -1562,9 +1562,12 @@ impl Xray {
         self.manager.status()
     }
 
-    /// Toggles Xray on or off. If connected, disconnects; if disconnected, connects to last node.
+    /// Toggles Xray on or off. If the tunnel is switched on (connected or
+    /// not), switches it off; otherwise connects to the last node. Deciding by
+    /// the connection alone left a tunnel that is on but down impossible to
+    /// switch off here, with its traffic blocked.
     pub fn toggle(self: &Arc<Self>) -> Result<XrayStatus> {
-        if self.is_connected() {
+        if self.is_connected() || self.tunnel_switched_on() {
             Ok(self.disconnect())
         } else {
             self.connect_last()

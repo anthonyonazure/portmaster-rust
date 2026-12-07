@@ -179,6 +179,17 @@ fn a_tunnel_that_was_off_stays_off_after_start() {
 }
 
 #[test]
+fn a_tunnel_that_is_on_but_down_can_be_switched_off() {
+    let env = connected_env();
+    env.fail.store(true, Ordering::SeqCst);
+    assert!(env.xray.connect_last().is_err());
+    assert!(env.switched_on() && !env.xray.is_connected(), "on but down");
+
+    env.xray.toggle().expect("toggle");
+    assert!(!env.switched_on(), "toggling a tunnel that is on but down switches it off");
+}
+
+#[test]
 fn disconnecting_or_disabling_the_module_still_switches_the_tunnel_off() {
     let env = connected_env();
     env.xray.disconnect();

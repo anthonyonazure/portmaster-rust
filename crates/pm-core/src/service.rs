@@ -950,26 +950,25 @@ impl Service {
                                         recovery_failures = 0;
                                         last_rules = xray_watcher.routing_rules();
                                     }
+                                    // A failed connect leaves the tunnel switched
+                                    // on: its traffic stays blocked and the health
+                                    // check keeps retrying. Switching it off here
+                                    // sent that traffic out with the real address.
                                     Ok(status) => {
-                                        tracing::warn!(?status.state, "Xray did not stay connected");
+                                        tracing::warn!(?status.state, "Xray did not stay connected; the tunnel stays on and its traffic is blocked until it connects or is switched off");
                                         notifications_watcher.notify(pm_notifications::Notification::warning(
                                             "xray:connect-failed",
                                             "Не удалось подключить Xray VPN",
-                                            "Процесс Xray не запустился. Проверьте сервер или переустановите Xray.",
+                                            "Процесс Xray не запустился. Трафик для туннеля заблокирован, пока туннель не подключится или вы его не отключите. Проверьте сервер или переустановите Xray.",
                                         ));
-                                        let _ = config_watcher.set_config_option(
-                                            "spn/enable",
-                                            serde_json::Value::Bool(false),
-                                        );
                                     }
                                     Err(err) => {
-                                        tracing::warn!(%err, "failed to connect Xray on spn/enable=true");
+                                        tracing::warn!(%err, "failed to connect Xray on spn/enable=true; the tunnel stays on and its traffic is blocked until it connects or is switched off");
                                         notifications_watcher.notify(pm_notifications::Notification::warning(
                                             "xray:connect-failed",
                                             "Не удалось подключить Xray VPN",
                                             &err.to_string(),
                                         ));
-                                        let _ = config_watcher.set_config_option("spn/enable", serde_json::Value::Bool(false));
                                     }
                                 }
                             } else if !desired && xray_watcher.is_connected() {
