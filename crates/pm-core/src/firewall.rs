@@ -66,6 +66,23 @@ fn is_xray_process(process: &Process) -> bool {
         })
 }
 
+/// Lets the resolver pre-authenticate the local ports of its own DNS sockets,
+/// like Go wiring `resolver.SetLocalAddrFactory` to the firewall's permitted
+/// ports. Without it, the resolver's queries to the operating system's DNS
+/// servers (port 53) are redirected back to Portmaster's own nameserver as
+/// rogue queries and never reach those servers.
+struct ResolverPortAuthorizer(Arc<pm_firewall::PreAuthPorts>);
+
+impl pm_resolver::local_port::LocalPortAuthorizer for ResolverPortAuthorizer {
+    fn authorize(&self, protocol: u8, port: u16) {
+        self.0.register(protocol, port);
+    }
+
+    fn release(&self, protocol: u8, port: u16) {
+        self.0.unregister(protocol, port);
+    }
+}
+
 /// Returns the fixed profile ID for special processes, like Go
 /// `Process.getSpecialProfileID`. UI/notifier parent-walk detection is not
 /// available in the Rust process model, so only PID- and path-based specials
@@ -1219,12 +1236,19 @@ impl Firewall {
             .map_err(|error| anyhow::anyhow!("register netquery push: {error}"))?,
         );
 
+        // The resolver vouches for its own DNS sockets, so its queries to the
+        // operating system's DNS servers are not redirected as rogue queries.
+        let preauth = Arc::new(pm_firewall::PreAuthPorts::new());
+        pm_resolver::local_port::set_local_port_authorizer(Arc::new(ResolverPortAuthorizer(
+            Arc::clone(&preauth),
+        )));
+
         let handler = Arc::new(
             PacketHandler::new(
                 Arc::clone(&network),
                 env.clone() as Arc<dyn PacketEnv>,
                 Arc::clone(&profiles) as Arc<dyn LayeredProfileLookup>,
-                Arc::new(pm_firewall::PreAuthPorts::new()),
+                preauth,
                 Arc::new(SystemConntrack::new()) as Arc<dyn ConntrackControl>,
             )
             .with_bandwidth_sink(Arc::new(NetqueryBandwidth::new(Arc::clone(&db))))
@@ -2277,6 +2301,23 @@ mod tests {
         p.exec_name = base.to_string();
         p.name = base.strip_suffix(".exe").unwrap_or(base).to_string();
         p
+    }
+
+    /// The resolver's port reports reach the firewall's pre-authenticated
+    /// ports: authorized once, and withdrawn again if never used.
+    #[test]
+    fn resolver_port_reports_reach_the_firewall() {
+        use pm_resolver::local_port::{LocalPortAuthorizer, PROTOCOL_TCP, PROTOCOL_UDP};
+        let preauth = Arc::new(pm_firewall::PreAuthPorts::new());
+        let authorizer = ResolverPortAuthorizer(Arc::clone(&preauth));
+
+        authorizer.authorize(PROTOCOL_UDP, 50001);
+        assert!(preauth.is_pre_authenticated(PROTOCOL_UDP, 50001));
+        assert!(!preauth.is_pre_authenticated(PROTOCOL_UDP, 50001), "valid once");
+
+        authorizer.authorize(PROTOCOL_TCP, 50002);
+        authorizer.release(PROTOCOL_TCP, 50002);
+        assert!(!preauth.is_pre_authenticated(PROTOCOL_TCP, 50002), "released when unused");
     }
 
     /// Security regression: only Xray itself skips the tunnel, not every

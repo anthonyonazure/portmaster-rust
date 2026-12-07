@@ -13,6 +13,7 @@ pub mod dns_check;
 pub mod env;
 pub mod error;
 pub mod ipinfo;
+pub mod local_port;
 pub mod model;
 pub mod namerecord;
 mod option_texts;

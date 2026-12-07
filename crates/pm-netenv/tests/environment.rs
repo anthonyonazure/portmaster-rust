@@ -163,3 +163,54 @@ fn connectivity_state_maps_to_online_status() {
         pm_netenv::OnlineStatus::Online
     );
 }
+
+/// A source that answers slowly, like the PowerShell lookup on Windows.
+struct SlowEnvironment {
+    calls: AtomicUsize,
+}
+
+impl EnvironmentSource for SlowEnvironment {
+    fn nameservers(&self) -> Result<Vec<Nameserver>, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        Ok(vec![Nameserver {
+            ip: "10.40.1.10".parse().unwrap(),
+            search: vec![],
+        }])
+    }
+
+    fn gateways(&self) -> Result<Vec<pm_netenv::GatewayInfo>, String> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        Ok(vec![pm_netenv::GatewayInfo {
+            ip: "10.40.1.1".parse().unwrap(),
+            interface: "6".to_string(),
+            ..Default::default()
+        }])
+    }
+
+    fn connectivity_state(&self) -> Result<ConnectivityState, String> {
+        Ok(ConnectivityState::Full)
+    }
+}
+
+/// Regression (Azure Windows VM, December 2026): callers that asked while the
+/// first lookup was still running got an empty list, because the cache was
+/// marked loaded before the lookup finished. On Windows the lookup takes
+/// seconds, so the resolver could start without system DNS servers.
+#[test]
+fn concurrent_callers_wait_for_the_first_lookup() {
+    let source = Arc::new(SlowEnvironment { calls: AtomicUsize::new(0) });
+    let cache = Arc::new(EnvironmentCache::new(source.clone()));
+    let mut workers = Vec::new();
+    for _ in 0..4 {
+        let cache = Arc::clone(&cache);
+        workers.push(std::thread::spawn(move || (cache.nameservers().len(), cache.gateways_info().len())));
+    }
+    for worker in workers {
+        assert_eq!(worker.join().unwrap(), (1, 1), "a caller got an empty list during the first lookup");
+    }
+    // Not an exact count: other tests in this binary send global network
+    // change notifications, which legitimately trigger another lookup.
+    assert!(source.calls.load(Ordering::SeqCst) >= 2);
+}

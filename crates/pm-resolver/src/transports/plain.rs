@@ -61,6 +61,12 @@ impl PlainResolver {
         };
 
         let socket = UdpSocket::bind(bind_addr).await?;
+        // Report the port before the first packet leaves, so the firewall does
+        // not mistake this query for a rogue one and loop it back to us.
+        let _authorized = crate::local_port::AuthorizedPort::new(
+            crate::local_port::PROTOCOL_UDP,
+            socket.local_addr()?.port(),
+        );
 
         timeout(self.connect_timeout, socket.connect(server_addr))
             .await

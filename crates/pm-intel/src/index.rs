@@ -13,7 +13,11 @@ use serde::{Deserialize, Serialize};
 use crate::{Result, INDEX_KEY};
 
 /// A category of filter list sources.
+///
+/// Every field is optional when reading, like Go's JSON decoding, which
+/// leaves missing fields empty instead of rejecting the index.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Category {
     /// Unique category ID.
     #[serde(rename = "id")]
@@ -34,7 +38,14 @@ pub struct Category {
 }
 
 /// An external filter list source.
+///
+/// Every field is optional when reading, like Go's JSON decoding. Safing's
+/// index schema 2 (October 2026) moved `type` and `url` into a per-source
+/// `urls` list; Go ignores that list and leaves both fields empty, and a
+/// strict reader here rejected the whole index, so no filter list could be
+/// built from the released files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Source {
     /// Unique source ID, referenced by list entries.
     #[serde(rename = "id")]

@@ -176,3 +176,25 @@ fn updates_the_cache_from_a_file() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Regression (Azure Windows VM, December 2026): the released index uses
+/// schema 2, where each source lists its files under `urls` and has no
+/// top-level `type` or `url`. Go reads it (missing fields stay empty); the
+/// port rejected it with "missing field `type`", so with no saved cache no
+/// filter list could ever be built. The excerpt below is verbatim in shape
+/// from `index_v2026-10-30.dsd` (sha256 7eb542e0...a4d5), shortened.
+#[test]
+fn reads_the_released_schema_2_index() {
+    let json = br#"J{"version":"v2026.10.30","schemaVersion":"v2.0.0","categories":[{"id":"ADS","name":"Ads","description":"Ad servers."},{"id":"TRAC","parent":"ADS","name":"Trackers","description":"Tracking services."}],"sources":[{"id":"AA-AD","name":"AdAway Ads List","description":"Ads list by AdAway.","urls":[{"id":"hosts.txt","URL":{"Scheme":"https","Opaque":"","User":null,"Host":"raw.githubusercontent.com","Path":"/AdAway/adaway.github.io/master/hosts.txt","RawPath":"","OmitHost":false,"ForceQuery":false,"RawQuery":"","Fragment":"","RawFragment":""},"type":"Domain","parser":"hostsfile","url":"https://raw.githubusercontent.com/AdAway/adaway.github.io/master/hosts.txt"}],"category":"ADS","license":"CC BY 3.0","contribute":"https://github.com/AdAway/AdAway/issues","website":"https://adaway.org/"},{"id":"SWC","name":"Dan Pollock's List of Bad Stuff","description":"Miscellaneous bad stuff.","urls":[{"id":"hosts","URL":{"Scheme":"https","Opaque":"","User":null,"Host":"someonewhocares.org","Path":"/hosts/zero/hosts","RawPath":"","OmitHost":false,"ForceQuery":false,"RawQuery":"","Fragment":"","RawFragment":""},"type":"Domain","parser":"hostsfile","url":"https://someonewhocares.org/hosts/zero/hosts"}],"category":"TRAC","license":"non-commercial","contribute":"","website":"https://someonewhocares.org/"}]}"#;
+
+    let index = ListIndexFile::from_bytes(json).expect("the released schema 2 index must be readable");
+
+    assert_eq!(index.version, "v2026.10.30");
+    assert_eq!(index.categories.len(), 2);
+    assert_eq!(index.sources.len(), 2);
+    assert_eq!(index.sources[0].id, "AA-AD");
+    assert_eq!(index.sources[1].category, "TRAC");
+    // Category resolution, which is what blocking uses, still works.
+    assert_eq!(index.category_sources("ADS"), vec!["AA-AD".to_string(), "SWC".to_string()]);
+    assert_eq!(index.sources_matching("TRAC"), vec!["SWC".to_string()]);
+}

@@ -816,6 +816,37 @@ fn dns_to_the_nameserver_itself_is_not_redirected() {
     assert_ne!(pkt.last(), PktVerdict::RerouteToNameserver);
 }
 
+/// Pins the premise of the resolver's port reports: a port-53 query to an
+/// operating system DNS server is redirected back to the nameserver even when
+/// it comes from Portmaster itself, unless the resolver pre-authenticated the
+/// local port first. Then it is accepted as Portmaster's own and reaches the
+/// server instead of looping back.
+#[test]
+fn own_resolver_queries_to_system_dns_pass_only_when_pre_authenticated() {
+    for authorized in [false, true] {
+        let env = TestEnv::default();
+        env.interception.store(true, Ordering::SeqCst);
+        let fx = fx_with(env, block_all());
+        fx.handler
+            .set_nameserver_ip_matcher(Box::new(|ip| ip == "127.0.0.1".parse::<IpAddr>().unwrap()));
+        fx.resolver.pids.lock().unwrap().insert(43210, OWN_PID);
+        if authorized {
+            fx.preauth.register(17, 43210);
+        }
+        let pkt = FakePacket::udp("168.63.129.16", 53);
+        fx.handler.handle_packet(&pkt);
+        let conn = conn_of(&fx, &pkt);
+        let verdict = conn.lock().unwrap().verdict;
+        if authorized {
+            assert_ne!(pkt.last(), PktVerdict::RerouteToNameserver);
+            assert_eq!(verdict, Verdict::Accept);
+        } else {
+            assert_eq!(pkt.last(), PktVerdict::RerouteToNameserver);
+            assert_eq!(verdict, Verdict::RerouteToNameserver);
+        }
+    }
+}
+
 // DNS inspection.
 
 fn dns_response(name: &str, answers: usize) -> Vec<u8> {
