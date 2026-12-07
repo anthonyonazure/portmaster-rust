@@ -1388,9 +1388,11 @@ impl Xray {
                 // node disappeared. Stop the old process too instead of
                 // keeping a stale connection with no selectable node.
                 if self.is_connected() && self.store.active_node_id().is_none() {
-                    tracing::warn!("xray: active node disappeared during subscription refresh");
+                    tracing::warn!(
+                        "xray: active node disappeared during subscription refresh; traffic for the tunnel is blocked until another node is connected or the tunnel is switched off"
+                    );
                     let _ = self.manager.disconnect();
-                    self.reset_vpn_config();
+                    self.clear_stale_proxy_settings();
                 }
                 count
             }
@@ -1432,10 +1434,26 @@ impl Xray {
 
     /// Clears VPN state only. Split Tunnel settings are intentionally left
     /// untouched, so disconnecting Xray does not disable Split Tunnel.
+    /// Switches the tunnel off (`spn/enable` = false). Only for a deliberate
+    /// switch off: the user disconnecting, or the Xray module being disabled.
+    /// While `spn/enable` is true the firewall blocks traffic meant for the
+    /// tunnel whenever the tunnel is not ready, so a failure must leave it on;
+    /// switching it off there let that traffic leave with the real address.
     pub(crate) fn reset_vpn_config(&self) {
         let _ = self.config.set_config_option("spn/enable", serde_json::Value::Bool(false));
+        self.clear_stale_proxy_settings();
+    }
+
+    /// Clears the stale split-tunnel proxy without changing whether the
+    /// tunnel is switched on.
+    fn clear_stale_proxy_settings(&self) {
         let port = self.configured_inbound_port();
         self.clear_stale_splittun_proxy(port);
+    }
+
+    /// Whether the tunnel is switched on (`spn/enable`).
+    pub fn tunnel_switched_on(&self) -> bool {
+        self.config.get_as_bool("spn/enable", false)()
     }
 
     /// Returns whether the Xray integration is enabled in the current config.
@@ -1473,21 +1491,20 @@ impl Xray {
             self.reset_vpn_config();
             return Err(crate::Error::Disabled);
         }
+        // A failed connect leaves the tunnel switch as it was: if the tunnel
+        // is meant to be on, traffic for it stays blocked instead of leaving
+        // with the real address.
         if !self.manager.binary_available() {
-            self.reset_vpn_config();
             return Err(crate::Error::Process(format!("binary not found: {XRAY_BINARY_NAME}")));
         }
 
         let node = match self.store.get_node(node_id) {
             Ok(node) => node,
             Err(error) => {
-                // If connecting the stored last node failed because it was removed,
-                // clear stale state so spn/enable does not stay true.
                 if self.store.last_node_id().as_deref() == Some(node_id) {
                     self.store.clear_last_node();
                 }
                 self.store.clear_active();
-                self.reset_vpn_config();
                 return Err(error);
             }
         };
@@ -1503,7 +1520,6 @@ impl Xray {
             custom_rules,
         ) {
             self.store.clear_active();
-            self.reset_vpn_config();
             return Err(error);
         }
 
@@ -1534,10 +1550,7 @@ impl Xray {
         let node_id = self
             .store
             .last_node_id()
-            .ok_or_else(|| {
-                self.reset_vpn_config();
-                crate::Error::Process("no previous active node found to connect".into())
-            })?;
+            .ok_or_else(|| crate::Error::Process("no previous active node found to connect".into()))?;
         self.connect_node(&node_id, None)
     }
 
@@ -1558,36 +1571,53 @@ impl Xray {
         }
     }
 
-    /// Starts the service: restores the last selected node when one exists and auto-connect is enabled.
+    /// Starts the service. Reconnects the last node when the tunnel was
+    /// switched on before the restart, or when auto-connect is enabled. A
+    /// tunnel that was on stays on even if the reconnect fails, so traffic
+    /// meant for it stays blocked (the core watcher keeps retrying) instead
+    /// of leaving with the real address right after a restart.
     pub fn start(self: &Arc<Self>) {
         if !self.is_enabled() {
             tracing::info!("xray: integration is disabled in settings");
             self.reset_vpn_config();
             return;
         }
+        let switched_on = self.tunnel_switched_on();
         if !self.manager.binary_available() {
-            tracing::warn!(
-                binary = XRAY_BINARY_NAME,
-                "xray: binary not found; integration stays inactive"
-            );
-            self.reset_vpn_config();
+            if switched_on {
+                tracing::warn!(
+                    binary = XRAY_BINARY_NAME,
+                    "xray: binary not found; the tunnel is switched on, so traffic for it is blocked until Xray is available or the tunnel is switched off"
+                );
+            } else {
+                tracing::warn!(
+                    binary = XRAY_BINARY_NAME,
+                    "xray: binary not found; integration stays inactive"
+                );
+                self.clear_stale_proxy_settings();
+            }
             return;
         }
         let auto_connect = self.config.get_as_bool(CFG_XRAY_AUTO_CONNECT, false)();
-        if !auto_connect {
+        if !switched_on && !auto_connect {
             tracing::info!("xray: auto-connect is disabled in settings");
-            self.reset_vpn_config();
+            self.clear_stale_proxy_settings();
             return;
         }
         if let Err(error) = self.connect_last() {
-            tracing::info!(%error, "xray: auto-connect skipped or no previous active node");
+            if switched_on {
+                tracing::warn!(%error, "xray: could not reconnect the tunnel after start; traffic for it stays blocked until it reconnects or is switched off");
+            } else {
+                tracing::info!(%error, "xray: auto-connect skipped or no previous active node");
+            }
         }
     }
 
-    /// Stops the child process; called when the core shuts down.
+    /// Stops the child process; called when the core shuts down. Whether the
+    /// tunnel is switched on is kept, so the next start reconnects it.
     pub fn stop(&self) {
         self.manager.stop();
-        self.reset_vpn_config();
+        self.clear_stale_proxy_settings();
     }
 }
 

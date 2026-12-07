@@ -883,21 +883,22 @@ impl Service {
                             && config_watcher.get_as_bool("spn/enable", false)()
                         {
                             stable_since = None;
-                            recovery_failures += 1;
-                            if recovery_failures > 3 {
-                                tracing::warn!("Xray keeps dying; disabling spn/enable");
+                            recovery_failures = recovery_failures.saturating_add(1);
+                            let step = xray_recovery_step(recovery_failures);
+                            if step.notify {
+                                // The tunnel stays switched on: the firewall keeps
+                                // blocking traffic meant for it while it is down.
+                                // Switching it off here let that traffic leave
+                                // with the real address. Only the user switches
+                                // the tunnel off.
+                                tracing::warn!("Xray keeps failing; the tunnel stays on and traffic for it is blocked until it reconnects or is switched off");
                                 notifications_watcher.notify(pm_notifications::Notification::warning(
                                     "xray:connect-failed",
-                                    "Xray VPN отключён",
-                                    "Процесс Xray завершился с ошибкой. Проверьте выбранный сервер и бинарник Xray.",
+                                    "Туннель Xray не подключается",
+                                    "Процесс Xray снова и снова завершается с ошибкой. Трафик, который должен идти через туннель, заблокирован, пока туннель не переподключится или вы его не отключите. Проверьте выбранный сервер и бинарник Xray.",
                                 ));
-                                let _ = config_watcher.set_config_option(
-                                    "spn/enable",
-                                    serde_json::Value::Bool(false),
-                                );
-                                last_state = false;
-                                recovery_failures = 0;
-                            } else {
+                            }
+                            if step.retry {
                                 tracing::warn!(recovery_failures, "xray process is not running while spn/enable is true; reconnecting");
                                 match xray_watcher.connect_last() {
                                     Ok(status) if status.connected => {
@@ -2205,6 +2206,26 @@ fn register_update_endpoints(
     Ok(())
 }
 
+/// What the Xray watcher does after `failures` consecutive health checks
+/// without a running Xray process while the tunnel is switched on.
+#[derive(Debug, PartialEq, Eq)]
+struct XrayRecoveryStep {
+    /// Try to reconnect now.
+    retry: bool,
+    /// Tell the user that the tunnel keeps failing (once per failure streak).
+    notify: bool,
+}
+
+/// The watcher retries on each of the first three checks (5 seconds apart),
+/// then once a minute, and never gives up: giving up used to switch the
+/// tunnel off, which let traffic meant for it leave with the real address.
+fn xray_recovery_step(failures: u32) -> XrayRecoveryStep {
+    XrayRecoveryStep {
+        retry: failures <= 3 || failures % 12 == 0,
+        notify: failures == 4,
+    }
+}
+
 /// Makes the global settings translate the configured filter list IDs
 /// (categories such as `TRAC`, or single sources) into the list source IDs
 /// that list entries carry, like Go `filterlists.ResolveListIDs`. Without it
@@ -2512,6 +2533,21 @@ mod intel_apply_tests {
         assert!(result.is_ok(), "{result:?}");
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Regression (Azure Windows VM, December 2026): the watcher used to
+    /// switch the tunnel off after four failed restarts, so traffic meant for
+    /// the tunnel left with the real address. It now keeps retrying and tells
+    /// the user once.
+    #[test]
+    fn xray_watcher_never_gives_up_on_a_tunnel_that_is_on() {
+        let step = super::xray_recovery_step;
+        assert!((1..=3).all(|failures| step(failures).retry), "the first three checks retry");
+        assert_eq!((1..=48).filter(|failures| step(*failures).notify).count(), 1, "one notification");
+        assert!(step(4).notify);
+        let later: Vec<u32> = (4..=48).filter(|failures| step(*failures).retry).collect();
+        assert_eq!(later, vec![12, 24, 36, 48], "then once a minute, without end");
+        assert!(step(1200).retry);
     }
 
     /// Regression (Azure Windows VM, December 2026): the settings name
